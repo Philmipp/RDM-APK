@@ -3,6 +3,7 @@ plugins {
 }
 
 def ksFile = System.getenv("RDM_KEYSTORE_FILE")
+def hasKs = ksFile != null && new File(ksFile).exists()
 
 android {
     namespace 'de.philmipp.rdm'
@@ -18,7 +19,7 @@ android {
 
     signingConfigs {
         release {
-            if (ksFile != null && new File(ksFile).exists()) {
+            if (hasKs) {
                 storeFile file(ksFile)
                 storePassword System.getenv("RDM_KEY_PASS")
                 keyAlias "rdm"
@@ -30,7 +31,7 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig (ksFile != null && new File(ksFile).exists()) ? signingConfigs.release : signingConfigs.debug
+            signingConfig = hasKs ? signingConfigs.release : signingConfigs.debug
         }
     }
 
