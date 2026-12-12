@@ -37,6 +37,7 @@ function startTick() { clearInterval(tickTimer); tickTimer = setInterval(tick, M
 async function handle(path, b, method, q) {
   b = b || {};
   if (path === "/api/state") return snapshot();
+  if (path.startsWith("/api/simple/")) return simpleAPI(path.slice(12), b);
   if (path.startsWith("/api/profiles/")) return profAPI(path, b, q) || [404, { ok: false }];
   if (path === "/api/prog/state") return PROG.state();
   if (path.startsWith("/api/prog/")) return progAction(path.slice(10), b);

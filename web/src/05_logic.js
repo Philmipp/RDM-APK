@@ -194,6 +194,7 @@ function runCheck() {
   const classify = (f, d, how) => { const i = d.info, r = { status: "ok", uid: d.uid, dev_universe: d.universe, dev_address: i.start_address, dev_mode: d.personality_name, dev_model: d.model, how, msg: "", fix: null };
     if (i.start_address !== f.address || d.universe !== f.universe) { r.status = "address"; r.msg = `Lampe steht auf ${pu(d.universe)}.${i.start_address}, Plan sagt ${pu(f.universe)}.${f.address}`; if (d.universe === f.universe) r.fix = { uid: d.uid, address: f.address, mode: f.mode }; }
     else if (f.mode && i.personality && !modeMatches(f.mode, i.personality, d.personality_name, i.footprint) && !(f.footprint > 1 && f.footprint === i.footprint)) { r.status = "mode"; r.msg = `Mode an der Lampe „${d.personality_name}“, Plan sagt „${f.mode}“`; r.fix = { uid: d.uid, address: f.address, mode: f.mode }; }
+    else if (!f.mode && f.footprint > 1 && i.footprint && i.footprint !== f.footprint) { r.status = "mode"; r.msg = `Lampe läuft mit ${i.footprint} Kanälen${d.personality_name ? " („" + d.personality_name + "“)" : ""}, Plan: ${f.footprint} Kanäle`; r.fix = { uid: d.uid, address: f.address, mode: f.footprint + "ch" }; }
     return r; };
   F.forEach((f) => { if (f.uid && live[f.uid]) { res[f.id] = classify(f, live[f.uid], "uid"); used.add(f.uid); } else if (f.uid && D[f.uid]) res[f.id] = { status: "missing", uid: f.uid, msg: "War per RDM da, antwortet jetzt nicht mehr" }; });
   F.forEach((f) => { if (res[f.id]) return; const c = (byAddr[f.universe + ":" + f.address] || []).filter((d) => !used.has(d.uid));

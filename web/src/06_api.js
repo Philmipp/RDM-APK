@@ -11,15 +11,18 @@ async function assign(f, uid, b) {
     if (!b.force) return [200, { ok: false, conflict: true, error: `FID ${fid} ist im Patch ein „${f.model}“, die Lampe meldet „${d.model}“. Trotzdem übernehmen?` }];
     warnings.push(`Typ im Patch „${f.model}“, Lampe meldet „${d.model}“`);
   }
-  if (f.mode) {
+  const want = f.mode || (f.footprint > 1 && d.info?.footprint && d.info.footprint !== f.footprint ? f.footprint + "ch" : null);
+  let modeOk = !want;
+  if (want) {
     const ps = await personalities(uid);
-    let t = resolveMode(f.mode, ps);
+    let t = resolveMode(want, ps);
     if (t == null && f.footprint > 1) { const same = ps.filter((p) => p.footprint === f.footprint); if (same.length === 1) t = same[0].personality; }
-    if (t == null) warnings.push(`Modus „${f.mode}“ nicht gefunden – Lampe kann: ` + ps.map((p) => `${p.personality}: ${p.description} (${p.footprint}ch)`).join(", "));
+    if (t != null) modeOk = true;
+    if (t == null) warnings.push(`Modus „${want}“ nicht gefunden – Lampe kann: ` + ps.map((p) => `${p.personality}: ${p.description} (${p.footprint}ch)`).join(", "));
     else if (t !== d.info?.personality) { const r = await setPers(uid, t); if (!r.ok) return [200, { ok: false, error: "Modus setzen fehlgeschlagen: " + r.error, steps }]; steps.push(`Modus → ${t}`); }
     else steps.push(`Modus ${t} passt`);
   }
-  if (d.info?.footprint) f.footprint = d.info.footprint;
+  if (d.info?.footprint && modeOk) f.footprint = d.info.footprint;
   if (f.address + f.footprint - 1 > 512) warnings.push(`Adresse ${f.address} + ${f.footprint} Kanäle läuft über 512`);
   if (d.info?.start_address !== f.address) { const r = await setAddress(uid, f.address); if (!r.ok) return [200, { ok: false, error: "Adresse setzen fehlgeschlagen: " + r.error, steps }]; steps.push(`Adresse → ${f.address}`); }
   else steps.push(`Adresse ${f.address} passt`);
