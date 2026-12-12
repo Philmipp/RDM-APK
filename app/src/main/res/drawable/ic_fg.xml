@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Scheinwerfer-Kegel mit RDM-Pfeilen -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFB000" android:pathData="M38,34 h32 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-32 a4,4 0 0 1 -4,-4 v-10 a4,4 0 0 1 4,-4z"/>
+    <path android:fillColor="#66FFB000" android:pathData="M40,52 L28,80 L80,80 L68,52z"/>
+    <path android:fillColor="#FF0D0F12" android:pathData="M44,40 h20 v6 h-20z"/>
+    <path android:strokeColor="#FF4FB3FF" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M30,26 q24,-12 48,0"/>
+</vector>

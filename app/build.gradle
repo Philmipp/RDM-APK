@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application'
+}
+
+def ksFile = System.getenv("RDM_KEYSTORE_FILE")
+
+android {
+    namespace 'de.philmipp.rdm'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'de.philmipp.rdm'
+        minSdk 29
+        targetSdk 34
+        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1") as int)
+        versionName "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+    }
+
+    signingConfigs {
+        release {
+            if (ksFile != null && new File(ksFile).exists()) {
+                storeFile file(ksFile)
+                storePassword System.getenv("RDM_KEY_PASS")
+                keyAlias "rdm"
+                keyPassword System.getenv("RDM_KEY_PASS")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig (ksFile != null && new File(ksFile).exists()) ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    androidResources {
+        noCompress 'js', 'html', 'css', 'gz'
+    }
+}

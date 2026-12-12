@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f12">
+<title>DMX/RDM-Tool</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">RDM-Tool</div>
+  <button id="btnOutput" class="pill off" title="DMX-Ausgabe an/aus">AUSGABE AUS</button>
+  <button id="btnBlackout" class="pill">BO</button>
+  <span id="conn" class="dot bad" title="Verbindung zum Pi"></span>
+</header>
+<div id="banner" class="banner hidden"></div>
+<nav id="tabs">
+  <button data-tab="net" class="active">Netz</button>
+  <button data-tab="dmx">DMX</button>
+  <button data-tab="rdm">RDM</button>
+  <button data-tab="prog">Adressieren</button>
+  <button data-tab="ctl">Steuerung</button>
+  <button data-tab="patch">Patch</button>
+  <button data-tab="rig">Check</button>
+  <button data-tab="more">Log</button>
+</nav>
+<main>
+  <section id="tab-net" class="tab active"></section>
+  <section id="tab-dmx" class="tab"></section>
+  <section id="tab-rdm" class="tab"></section>
+  <section id="tab-prog" class="tab"></section>
+  <section id="tab-ctl" class="tab"></section>
+  <section id="tab-patch" class="tab"></section>
+  <section id="tab-rig" class="tab"></section>
+  <section id="tab-more" class="tab"></section>
+</main>
+<div id="sheet" class="sheet hidden"><div class="sheet-inner"><button class="close" id="sheetClose">✕</button><div id="sheetBody"></div></div></div>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
