@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
 
         udp = new UdpBridge(this, web);
         web.addJavascriptInterface(udp, "NativeUdp");
+        web.addJavascriptInterface(new Updater(this, web), "NativeUpdate");
         setContentView(web);
         bindToWifi();
         web.loadUrl("file:///android_asset/www/index.html");

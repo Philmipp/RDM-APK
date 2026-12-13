@@ -133,14 +133,17 @@
     const tile = (go, color, icon, title, sub, badge = "") => `<button class="s-tile" data-go="${go}"><span class="s-ticon" style="background:${color}">${icon}</span>
       <span class="s-ttext"><span class="s-ttitle">${title}</span><span class="s-tsub">${sub}</span></span>${badge}</button>`;
     return `<div class="s-top"><span class="s-brand">RDM-Tool</span><button class="s-icon" data-go="pro" aria-label="Profi-Werkzeuge">${ICON.gear}</button></div>
+      ${updCard()}
       <div class="s-card s-status" id="sStatus">${statusRows()}</div>
       ${tile("check", "var(--green)", ICON.check, "Prüfen", hasPlan() ? "Verkabelung &amp; Adressen" : "braucht einen Plan", pc ? `<span class="s-badge">${pc}</span>` : pc === 0 ? `<span class="s-badge ok">✓</span>` : "")}
       ${tile("addr", "var(--amber)", ICON.hash, "Adressieren", hasPlan() ? "Lampe finden, FID tippen" : "Modus &amp; Adresse setzen")}
       ${tile("test", "var(--blue)", ICON.bulb, "Testen", "Chaser, Anleuchten")}
+      ${UPD ? `<button class="s-link s-ver" id="sVer">Version ${esc(updInfo()?.version || "?")} · nach Updates suchen</button>` : ""}
       <div class="s-two"><button class="s-btn" id="sPlanBtn">${hasPlan() ? "Plan" : "Plan laden"}</button><button class="s-btn" data-go="pro">Profi-Werkzeuge</button></div>`;
   };
   BIND.home = () => {
-    bindDisc();
+    bindDisc(); bindUpd();
+    const v = $("#sVer"); if (v) v.onclick = () => checkUpdate(true);
     $("#sPlanBtn").onclick = planSheet;
   };
   function planSheet() {
@@ -565,6 +568,43 @@
     $("#tAll", el).onclick = () => start(true);
     $("#tOff", el).onclick = () => api("/api/simple/stop", {});
   };
+
+  // ------------------------------------------------------------ Selbst-Update (nur in der App)
+  const UPD = window.NativeUpdate || null;
+  U.upd = { state: "none" };
+  function updInfo() { try { return UPD ? JSON.parse(UPD.info()) : null; } catch (e) { return null; } }
+  window.__update = (o) => {
+    const u = U.upd;
+    if (o.state === "available") { Object.assign(u, o); try { localStorage.setItem("rdm.upd.last", String(Date.now())); } catch (e) {} UPD.download(o.url); u.state = "downloading"; u.pct = 0; }
+    else if (o.state === "current") { u.state = "current"; u.latest = o.latest; if (u.manual) toast(`Aktuell – Version ${updInfo()?.version || o.latest}`); }
+    else if (o.state === "downloading") { u.state = "downloading"; u.pct = o.pct; }
+    else if (o.state === "ready") { u.state = "ready"; }
+    else if (o.state === "installing") { u.state = "installing"; }
+    else if (o.state === "done") { u.state = "done"; }
+    else if (o.state === "error") { u.state = u.state === "installing" || u.state === "ready" ? "ready" : "error"; u.message = o.message; if (u.manual || u.state === "ready") toast(o.message, true); }
+    u.manual = false;
+    const b = $("#sUpd"); if (b) { b.outerHTML = updCard(); bindUpd(); } else if (U.screen === "home") render();
+  };
+  function updCard() {
+    const u = U.upd;
+    if (!UPD || !["downloading", "ready", "installing"].includes(u.state)) return `<div id="sUpd"></div>`;
+    const txt = u.state === "downloading" ? `wird geladen … ${u.pct >= 0 ? u.pct + " %" : ""}` : u.state === "installing" ? "wird installiert …" : "bereit";
+    return `<div class="s-card s-upd" id="sUpd"><div><b>Update ${esc(u.latest || "")}</b><span class="s-muted">${txt}</span></div>
+      ${u.state === "ready" ? `<button class="s-act amber" id="sUpdGo">Installieren</button>` : `<div class="s-spin sm"></div>`}</div>`;
+  }
+  function bindUpd() {
+    const g = $("#sUpdGo"); if (!g) return;
+    g.onclick = () => {
+      const r = UPD.install();
+      if (r === "permission") toast("Einmalig erlauben: „Apps aus dieser Quelle installieren“ für RDM-Tool – dann zurück und nochmal tippen");
+      else if (r === "missing") { U.upd.state = "none"; checkUpdate(true); }
+    };
+  }
+  function checkUpdate(manual) { if (!UPD) return; U.upd.manual = !!manual; if (manual) toast("Suche nach Updates …"); UPD.check(); }
+  if (UPD) {
+    setTimeout(() => checkUpdate(false), 5000);
+    setInterval(() => { if (U.upd.state === "none" || U.upd.state === "current" || U.upd.state === "error") checkUpdate(false); }, 6 * 3600 * 1000);
+  }
 
   // ------------------------------------------------------------ Profi-Werkzeuge (bisherige Oberfläche)
   function showPro() { $("#simple").classList.add("hidden"); document.body.classList.remove("simple-on"); }
