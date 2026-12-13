@@ -37,7 +37,7 @@
     else if (m.type === "status") { const was = U.status.busy; U.status = d; refresh("status"); if (was && !d.busy) busyDone(); }
     else if (m.type === "nodes") { U.nodes = d; refresh("home"); maybeAutoDiscover(); }
     else if (m.type === "devices") { U.devices = d; refresh("home"); }
-    else if (m.type === "device") { const i = U.devices.findIndex((x) => x.uid === d.uid); if (i >= 0) U.devices[i] = d; else U.devices.push(d); refresh("home"); }
+    else if (m.type === "device") { const i = U.devices.findIndex((x) => x.uid === d.uid); if (i >= 0) U.devices[i] = d; else U.devices.push(d); refresh("home"); if (U.screen === "addr") loadPV(); }
     else if (m.type === "patch") { U.patch = d; }
   };
   let busyWaiters = [];
@@ -85,7 +85,7 @@
   function go(screen) {
     if (U.screen === "addr" && screen !== "addr") api("/api/rdm/identify_all_off", {});
     if (U.screen === "visual" && screen !== "visual") api("/api/simple/stop", {});
-    U.screen = screen; U.more = false; U.pendingMode = null; U.num = "";
+    U.screen = screen; U.more = false; U.pendingMode = null; U.num = ""; U.pvFor = null;
     $("#simple").scrollTop = 0;
     render();
     if (screen === "check" && !U.check && hasPlan()) runCheck(true);
@@ -241,6 +241,7 @@
         <div class="s-sumrow"><span class="s-sumnum ${P.length ? "bad" : "good"}">${P.length || "✓"}</span><span class="s-sumlbl">${P.length ? (P.length === 1 ? "Problem" : "Probleme") : "Alles gefunden"}</span></div>
         <div class="s-bar"><span style="flex:${ok};background:var(--green)"></span><span style="flex:${vis};background:#5b636d"></span><span style="flex:${bad};background:var(--red)"></span></div>
         <div class="s-legend"><span>${ok} OK</span><span>${bad} mit Fehler</span>${vis ? `<button class="s-link" id="sVis">${vis} ohne RDM ansehen</button>` : ""}</div></div>
+      ${pvCard()}
       ${shown.map((p, i) => card(p, i)).join("")}
       ${P.length > 4 && !U.more ? `<button class="s-row" id="sMore"><span>+ ${P.length - 4} weitere</span>${ICON.next}</button>` : ""}
       <div class="s-sticky"><button class="s-big green" id="sRecheck">Neu prüfen</button></div>`;
@@ -249,6 +250,7 @@
     const l = $("#sLoad", el); if (l) l.onclick = planSheet;
     if (!U.check || U.checking) return;
     const P = problems(U.check);
+    bindPV(); if (U.pvFor !== "check" || U.pvStamp !== U.check) { U.pvStamp = U.check; loadPV(true); }
     $$("[data-p]", el).forEach((b) => (b.onclick = () => problemAction(P[+b.dataset.p], b)));
     const m = $("#sMore", el); if (m) m.onclick = () => { U.more = true; render(); };
     const v = $("#sVis", el); if (v) v.onclick = () => startVisual();
@@ -329,6 +331,77 @@
     $("#vBack", el).onclick = async () => { U.check = await api("/api/check"); go("check"); };
   };
 
+  // ------------------------------------------------------------ Planansicht (Positionen aus dem Plan)
+  let pvTimer = null;
+  function loadPV(now) {
+    clearTimeout(pvTimer);
+    pvTimer = setTimeout(async () => {
+      if (!hasPlan() || !["addr", "check"].includes(U.screen)) return;
+      const t = U.screen === "addr" ? curType() : null;
+      U.pv = await api("/api/simple/planview", { model: t ? t.model : null });
+      U.pvFor = U.screen;
+      const c = $("#pvCount"); if (c) c.textContent = pvCountText(); else if ($("#pvSlot")) $("#pvSlot").outerHTML = pvCard();
+      bindPV();
+    }, now ? 0 : 600);
+  }
+  function pvCountText() {
+    const pv = U.pv; if (!pv || !pv.fixtures) return "…";
+    return U.screen === "addr" ? (pv.sel_total ? `${pv.sel_ok} von ${pv.sel_total} eingerichtet` : "Typ nicht im Plan") : `${pv.good} von ${pv.total} OK`;
+  }
+  function pvCard() {
+    if (!hasPlan()) return "";
+    const pv = U.pv && U.pvFor === U.screen ? U.pv : null;
+    if (!pv) return `<div id="pvSlot"></div>`;
+    if (!pv.fixtures.length) return "";
+    const open = U.pvOpen !== false, addr = U.screen === "addr";
+    const leg = addr ? `<span><i style="background:var(--green)"></i>eingerichtet</span><span><i style="background:var(--red)"></i>fehlt noch</span><span><i class="ring" style="border-color:var(--amber)"></i>getippte FID</span><span><i class="ring" style="border-color:#fff"></i>blinkt</span>`
+      : `<span><i style="background:var(--green)"></i>OK</span><span><i style="background:var(--red)"></i>Fehler</span><span><i style="background:#5b636d"></i>ohne RDM</span>`;
+    return `<div class="s-card s-pv" id="pvSlot"><button class="s-pvhead" id="pvToggle"><b>Plan</b><span id="pvCount">${pvCountText()}</span><span class="s-pvarrow">${open ? "▾" : "▸"}</span></button>
+      ${open ? `<div class="s-pvwrap"><canvas class="s-pvc" id="pvCanvas"></canvas><button class="s-mini s-pvbig" id="pvBig" aria-label="Plan groß anzeigen">⤢</button></div><div class="s-pvleg">${leg}</div>` : ""}</div>`;
+  }
+  const PV_TXT = { ok: "eingerichtet", visual_ok: "abgehakt", missing: "antwortet nicht", address: "falsche Adresse", mode: "falscher Modus", conflict: "doppelt belegt", unknown: "ohne RDM – nur ansehen", fail: "Fehler (Sichtprüfung)" };
+  function drawPV(cv) {
+    const pv = U.pv; if (!cv || !pv || !pv.fixtures) return;
+    const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight; if (!W || !H) return;
+    if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    const ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    const F = pv.fixtures; let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    F.forEach((f) => { x0 = Math.min(x0, f.x); x1 = Math.max(x1, f.x); y0 = Math.min(y0, f.y); y1 = Math.max(y1, f.y); });
+    const m = 14, sc = Math.min((W - 2 * m) / (x1 - x0 || 1), (H - 2 * m) / (y1 - y0 || 1)), ox = (W - (x1 - x0) * sc) / 2, oy = (H - (y1 - y0) * sc) / 2;
+    const addr = U.screen === "addr", hl = addr && hasPlan() && U.num ? +U.num : null, cur = addr ? (curLamp() || {}).uid : null, blink = Math.floor(Date.now() / 300) % 2 === 0;
+    const big = W > 500 || cv.id === "pvCanvasBig", k = big ? 1.4 : 1;
+    cv._pts = F.map((f) => ({ f, X: ox + (f.x - x0) * sc, Y: oy + (f.y - y0) * sc }));
+    const good = (f) => f.status === "ok" || f.status === "visual_ok";
+    const order = cv._pts.slice().sort((a, b) => (a.f.sel ? 1 : 0) - (b.f.sel ? 1 : 0));
+    order.forEach(({ f, X, Y }) => {
+      let c, r;
+      if (addr) { c = f.sel ? (good(f) ? "#3dd68c" : "#ff6b5e") : "#343a42"; r = (f.sel ? 5.5 : 3.2) * k; }
+      else { c = good(f) ? "#3dd68c" : f.status === "unknown" ? "#5b636d" : "#ff6b5e"; r = 4.6 * k; }
+      ctx.beginPath(); ctx.arc(X, Y, r, 0, 7); ctx.fillStyle = c; ctx.fill();
+      if (big && (f.sel || !addr)) { ctx.fillStyle = "#a3aab3"; ctx.font = "10px system-ui"; ctx.textAlign = "center"; ctx.fillText(f.fid ?? "", X, Y + r + 11); }
+    });
+    cv._pts.forEach(({ f, X, Y }) => {
+      if (hl != null && f.fid === hl) { ctx.beginPath(); ctx.arc(X, Y, 12 * k, 0, 7); ctx.lineWidth = 3; ctx.strokeStyle = "#f5a524"; ctx.stroke(); }
+      if (cur && f.uid === cur && blink) { ctx.beginPath(); ctx.arc(X, Y, 9 * k, 0, 7); ctx.lineWidth = 2.5; ctx.strokeStyle = "#ffffff"; ctx.stroke(); }
+    });
+  }
+  function pvTap(cv, e) {
+    const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    let best = null, bd = 22;
+    (cv._pts || []).forEach((p) => { const d = Math.hypot(p.X - x, p.Y - y); if (d < bd) { bd = d; best = p.f; } });
+    if (best) toast(`FID ${best.fid ?? "–"} · ${best.model} · ${best.u}.${best.address} · ${PV_TXT[best.status] || best.status}`);
+  }
+  function bindPV() {
+    const t = $("#pvToggle"); if (t) t.onclick = () => { U.pvOpen = U.pvOpen === false; const s = $("#pvSlot"); if (s) { s.outerHTML = pvCard(); bindPV(); } };
+    const cv = $("#pvCanvas"); if (cv) { drawPV(cv); cv.onclick = (e) => pvTap(cv, e); }
+    const b = $("#pvBig"); if (b) b.onclick = () => {
+      sheet(`<h2>Plan · <span class="s-muted">${pvCountText()}</span></h2><canvas class="s-pvc big" id="pvCanvasBig"></canvas><p class="s-muted small">Auf eine Lampe tippen zeigt FID, Adresse und Zustand.</p>`, (bd) => {
+        const c2 = $("#pvCanvasBig", bd); requestAnimationFrame(() => drawPV(c2)); c2.onclick = (e) => pvTap(c2, e); });
+    };
+  }
+  setInterval(() => { if (U.screen === "addr" || U.screen === "check") { const c = $("#pvCanvas"); if (c) drawPV(c); const c2 = $("#pvCanvasBig"); if (c2 && !$("#sSheet").classList.contains("hidden")) drawPV(c2); } }, 300);
+  window.addEventListener("resize", () => { const c = $("#pvCanvas"); if (c) { c.width = 0; drawPV(c); } });
+
   // ------------------------------------------------------------ ADRESSIEREN
   async function loadTypes(refresh = false) {
     const r = await api("/api/simple/types", { refresh });
@@ -371,6 +444,7 @@
     const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "OK"];
     return header("Adressieren", badge) + `
       <div class="s-chips">${U.types.map((x) => `<button class="s-chip ${x.model === t.model ? "sel" : ""}" data-t="${esc(x.model)}"><b>${esc(shortName(x.model))}</b><small>${x.count} Lampen</small></button>`).join("")}</div>
+      ${pvCard()}
       <div class="s-card s-mode ${stateOk ? "" : "bad"}">
         <div class="s-modehead"><b>Modus für alle ${t.count}</b><span class="${stateOk ? "good" : "badtext"}">${busy ? esc(U.status.busy) : mixText}</span></div>
         ${U.pendingMode == null ? `<div class="s-modes">${t.modes.map((m) => `<button class="s-mchip ${uniform === m.personality ? "cur" : m.personality === major && !uniform ? "maj" : ""}" data-m="${m.personality}" title="${esc(m.description)}">${m.footprint}ch${plan && m.personality === t.plan_mode ? "<i>P</i>" : ""}</button>`).join("")}</div>`
@@ -391,14 +465,15 @@
     const d = $("#aDisc", el); if (d) d.onclick = async () => { await discoverAndWait(); loadTypes(true); };
     if (!U.types || !U.types.length) return;
     const t = curType();
-    $$("[data-t]", el).forEach((b) => (b.onclick = () => { U.model = b.dataset.t; U.num = ""; U.pendingMode = null; render(); locate(); }));
+    bindPV(); if (!U.pv || U.pvFor !== "addr" || U.pvModel !== t.model) { U.pvModel = t.model; loadPV(true); }
+    $$("[data-t]", el).forEach((b) => (b.onclick = () => { U.model = b.dataset.t; U.num = ""; U.pendingMode = null; U.pvModel = null; render(); locate(); }));
     $$("[data-m]", el).forEach((b) => (b.onclick = () => { if (U.status.busy) return; U.pendingMode = +b.dataset.m; render(); }));
     const ap = $("#mApply", el); if (ap) ap.onclick = async () => {
       const want = U.pendingMode; U.pendingMode = null; ap.disabled = true;
       render();
       const r = await api("/api/simple/type_mode", { model: t.model, personality: want });
       toast(r.ok ? `${r.changed} Lampen auf ${modeLabel(t, want)} gesetzt` : `Fehler bei ${(r.failed || []).length} Lampen`, !r.ok);
-      U.located = null; await loadTypes();
+      U.located = null; await loadTypes(); loadPV(true);
     };
     const mc = $("#mCancel", el); if (mc) mc.onclick = () => { U.pendingMode = null; render(); };
     const move = (dd) => { U.pos[t.model] = ((U.pos[t.model] || 0) + dd + t.lamps.length) % t.lamps.length; U.num = ""; render(); locate(); };
@@ -432,6 +507,7 @@
     const t = curType(); const keepPos = U.pos[t.model] || 0;
     await loadTypes();
     const t2 = curType(); if (t2) { U.pos[t2.model] = (keepPos + 1) % t2.lamps.length; U.located = null; render(); locate(); }
+    loadPV(true);
   }
 
   // ------------------------------------------------------------ TESTEN

@@ -86,6 +86,14 @@ async function simpleAPI(a, b) {
     if (n) Object.entries(n.ports).forEach(([i, pa]) => { if (pa >= 0) ports.push({ port: +i + 1, universe: pa, count: liveDevs().filter((d) => d.universe === pa).length }); });
     return { ok: true, node: n ? n.short_name || n.ip : null, ports };
   }
+  if (a === "planview") {
+    const c = runCheck(), byId = new Map(st.patch.fixtures.map((f) => [f.id, f])), off = (st.patch.plan && st.patch.plan.universe_offset) || 0;
+    const out = [];
+    c.fixtures.forEach((r) => { const f = byId.get(r.id); if (!f || f.x == null || f.y == null) return;
+      out.push({ id: r.id, fid: r.fid, model: r.model, x: f.x, y: f.y, u: f.universe - off, address: f.address, status: r.status, uid: r.uid || null, sel: b.model ? sameFamily(r.model, b.model) : false }); });
+    const sel = out.filter((f) => f.sel), good = (f) => f.status === "ok" || f.status === "visual_ok";
+    return { ok: true, fixtures: out, total: out.length, good: out.filter(good).length, sel_total: sel.length, sel_ok: sel.filter(good).length };
+  }
   if (a === "plan_source") { st.patch.plan = { ...(st.patch.plan || {}), source: String(b.source || "").slice(0, 60) }; savePatch(); return { ok: true }; }
   if (a === "plan_clear") { st.patch.fixtures = []; st.patch.plan = {}; savePatch(); return { ok: true }; }
   return [404, { ok: false, error: "unbekannt" }];

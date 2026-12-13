@@ -138,3 +138,13 @@ body.simple-on .s-sticky { bottom: 12px; }
 .s-text { width: 100%; min-height: 180px; box-sizing: border-box; border-radius: 14px; border: 2px solid var(--line); background: var(--card); color: var(--text); font: 15px/1.4 ui-monospace, monospace; padding: 12px; margin: 6px 0 12px; }
 .s-pdftypes { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
 .s-left { text-align: left !important; color: var(--text) !important; white-space: normal !important; }
+.s-pv { padding: 0; overflow: hidden; }
+.s-pvhead { width: 100%; height: 50px; display: flex; align-items: center; gap: 10px; padding: 0 16px; background: transparent !important; font-size: 16px; text-align: left; }
+.s-pvhead b { flex: none; } .s-pvhead span:first-of-type { flex: 1; color: var(--muted); font-size: 15px; } .s-pvarrow { color: var(--muted); }
+.s-pvwrap { position: relative; padding: 0 8px; }
+.s-pvc { display: block; width: 100%; height: 190px; background: #0b0d0f; border-radius: 14px; touch-action: manipulation; }
+.s-pvc.big { height: 62vh; margin: 8px 0; }
+.s-pvbig { position: absolute; right: 14px; top: 6px; font-size: 18px; width: 40px; height: 36px; }
+.s-pvleg { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 16px 12px; font-size: 13px; color: var(--muted); }
+.s-pvleg i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.s-pvleg i.ring { background: transparent; border: 2px solid; width: 8px; height: 8px; }
