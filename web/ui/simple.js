@@ -146,11 +146,11 @@
   function planSheet() {
     const plan = hasPlan();
     sheet(`<h2>Plan</h2><p class="s-muted">${plan ? `${U.patch.fixtures.length} Lampen geladen${U.patch.plan?.source ? " aus " + esc(U.patch.plan.source) : ""}.` : "Kein Plan geladen."}</p>
-      <button class="s-big amber" id="pFile">Datei wählen <small>· CSV oder MVR</small></button>
+      <button class="s-big amber" id="pFile">Datei wählen <small>· PDF, CSV oder MVR</small></button>
       <button class="s-big dark" id="pPaste">Liste als Text einfügen</button>
       ${window.DEMO_CSV ? '<button class="s-big dark" id="pDemo">Beispiel: Messestand</button>' : ""}
       ${plan ? '<button class="s-big dark" id="pDel">Plan entfernen</button>' : ""}
-      <p class="s-muted small">Spalten: FID; Lampe; Mode; Adresse (z. B. 1.121); Kanäle – Trennzeichen ; oder ,. Ohne Plan: Adressieren setzt Modus und Startadresse direkt, Testen läuft nach Strang.</p>`, (b) => {
+      <p class="s-muted small">PDF: Lichtplan mit Beschriftung je Lampe (Typ, Universum/Adresse wie 1/121, FID). CSV-Spalten: FID; Lampe; Mode; Adresse (z. B. 1.121); Kanäle. Ohne Plan: Adressieren setzt Modus und Startadresse direkt, Testen läuft nach Strang.</p>`, (b) => {
       $("#pFile", b).onclick = () => { closeSheet(); $("#sFile").click(); };
       $("#pPaste", b).onclick = pasteSheet;
       const d = $("#pDemo", b); if (d) d.onclick = async () => { closeSheet(); await importCsv(window.DEMO_CSV, "Beispiel Messestand"); };
@@ -173,7 +173,7 @@
     render(); return true;
   }
   async function loadPlanFile(file) {
-    if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") return toast("PDF kann die App nicht lesen – den Plan als CSV oder MVR exportieren oder die Liste als Text einfügen", true);
+    if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") return importPdf(file);
     if (/\.(xlsx?|numbers|ods)$/i.test(file.name)) return toast("Tabellen bitte als CSV speichern – oder Zellen kopieren und unter Plan › „Liste als Text einfügen“ einfügen", true);
     if (/\.mvr$/i.test(file.name)) {
       const buf = new Uint8Array(await file.arrayBuffer()); let bin = "";
@@ -186,6 +186,24 @@
     let text = await file.text();
     if (/^PK/.test(text)) return toast("Diese Datei ist kein CSV – bitte als CSV (Trennzeichen ;) speichern", true);
     await importCsv(text, file.name);
+  }
+
+  async function importPdf(file) {
+    sheet(`<h2>PDF wird gelesen …</h2><div class="s-center"><div class="s-spin"></div><p class="s-muted">${esc(file.name)}</p></div>`);
+    let res;
+    try { res = await window.PdfPlan.readPdf(new Uint8Array(await file.arrayBuffer()), "lib/"); }
+    catch (e) { closeSheet(); return toast("PDF nicht lesbar: " + (e.message || e), true); }
+    if (!res || !res.fixtures.length) { closeSheet(); return toast((res && res.error) || "Im PDF keine Lampen mit DMX-Adresse (z. B. 1/121) gefunden", true); }
+    const noFid = res.fixtures.filter((f) => f.fid == null).length;
+    const cnt = {}; res.fixtures.forEach((f) => { if (f.fid != null) cnt[f.fid] = (cnt[f.fid] || 0) + 1; });
+    const dup = Object.values(cnt).filter((n) => n > 1).length;
+    sheet(`<h2>${res.fixtures.length} Lampen im PDF</h2>
+      <div class="s-card s-pdftypes">${res.types.sort((a, b) => b.count - a.count).map((t) => `<div class="s-srow"><span class="s-sval s-left"><b>${t.count}×</b> ${esc(t.model)}</span><span class="s-muted">${t.footprint ? t.footprint + "ch" : "?"}</span></div>`).join("")}</div>
+      <p class="s-muted small">FID ${Math.min(...res.fixtures.filter((f) => f.fid != null).map((f) => f.fid))}–${Math.max(...res.fixtures.filter((f) => f.fid != null).map((f) => f.fid))} · Universen ${[...new Set(res.fixtures.map((f) => f.universe))].sort((a, b) => a - b).join(", ")}${noFid ? ` · ${noFid} ohne FID` : ""}${dup > 0 ? ` · ${dup} FIDs doppelt` : ""}. Kanalzahl aus den Adressabständen geschätzt.</p>
+      <button class="s-big amber" id="pdfOk">Als Plan übernehmen</button><button class="s-big dark" id="pdfNo">Abbrechen</button>`, (b) => {
+      $("#pdfOk", b).onclick = async () => { if (await importCsv(window.PdfPlan.toCsv(res), file.name.replace(/\.pdf$/i, ""))) closeSheet(); };
+      $("#pdfNo", b).onclick = closeSheet;
+    });
   }
 
   // ------------------------------------------------------------ PRÜFEN

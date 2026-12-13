@@ -136,3 +136,5 @@ body.simple-on .s-sticky { bottom: 12px; }
 #simple p { color: var(--text); }
 #simple button:focus:not(.s-color), #simple button.sel:not(.s-color) { outline: none; }
 .s-text { width: 100%; min-height: 180px; box-sizing: border-box; border-radius: 14px; border: 2px solid var(--line); background: var(--card); color: var(--text); font: 15px/1.4 ui-monospace, monospace; padding: 12px; margin: 6px 0 12px; }
+.s-pdftypes { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.s-left { text-align: left !important; color: var(--text) !important; white-space: normal !important; }
