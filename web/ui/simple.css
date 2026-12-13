@@ -135,3 +135,4 @@ body.simple-on .s-sticky { bottom: 12px; }
 #simple h1, #simple h2 { text-transform: none; letter-spacing: 0; color: var(--text); }
 #simple p { color: var(--text); }
 #simple button:focus:not(.s-color), #simple button.sel:not(.s-color) { outline: none; }
+.s-text { width: 100%; min-height: 180px; box-sizing: border-box; border-radius: 14px; border: 2px solid var(--line); background: var(--card); color: var(--text); font: 15px/1.4 ui-monospace, monospace; padding: 12px; margin: 6px 0 12px; }

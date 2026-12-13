@@ -86,6 +86,7 @@ async function simpleAPI(a, b) {
     if (n) Object.entries(n.ports).forEach(([i, pa]) => { if (pa >= 0) ports.push({ port: +i + 1, universe: pa, count: liveDevs().filter((d) => d.universe === pa).length }); });
     return { ok: true, node: n ? n.short_name || n.ip : null, ports };
   }
+  if (a === "plan_source") { st.patch.plan = { ...(st.patch.plan || {}), source: String(b.source || "").slice(0, 60) }; savePatch(); return { ok: true }; }
   if (a === "plan_clear") { st.patch.fixtures = []; st.patch.plan = {}; savePatch(); return { ok: true }; }
   return [404, { ok: false, error: "unbekannt" }];
 }

@@ -137,31 +137,55 @@
       ${tile("check", "var(--green)", ICON.check, "Prüfen", hasPlan() ? "Verkabelung &amp; Adressen" : "braucht einen Plan", pc ? `<span class="s-badge">${pc}</span>` : pc === 0 ? `<span class="s-badge ok">✓</span>` : "")}
       ${tile("addr", "var(--amber)", ICON.hash, "Adressieren", hasPlan() ? "Lampe finden, FID tippen" : "Modus &amp; Adresse setzen")}
       ${tile("test", "var(--blue)", ICON.bulb, "Testen", "Chaser, Anleuchten")}
-      <div class="s-two"><button class="s-btn" id="sPlanBtn">${hasPlan() ? "Plan …" : "Plan laden"}</button><button class="s-btn" data-go="pro">Profi-Werkzeuge</button></div>`;
+      <div class="s-two"><button class="s-btn" id="sPlanBtn">${hasPlan() ? "Plan" : "Plan laden"}</button><button class="s-btn" data-go="pro">Profi-Werkzeuge</button></div>`;
   };
   BIND.home = () => {
     bindDisc();
-    $("#sPlanBtn").onclick = () => {
-      if (!hasPlan()) return $("#sFile").click();
-      sheet(`<h2>Plan</h2><p class="s-muted">${U.patch.fixtures.length} Lampen geladen${U.patch.plan?.source ? " aus " + esc(U.patch.plan.source) : ""}.</p>
-        <button class="s-big amber" id="pNew">Neuen Plan laden</button><button class="s-big dark" id="pDel">Plan entfernen</button>
-        <p class="s-muted small">Ohne Plan: Adressieren setzt Modus und Startadresse direkt, Testen läuft nach Strang.</p>`, (b) => {
-        $("#pNew", b).onclick = () => { closeSheet(); $("#sFile").click(); };
-        $("#pDel", b).onclick = async () => { await api("/api/simple/plan_clear", {}); U.check = null; closeSheet(); toast("Plan entfernt"); render(); };
-      });
-    };
+    $("#sPlanBtn").onclick = planSheet;
   };
+  function planSheet() {
+    const plan = hasPlan();
+    sheet(`<h2>Plan</h2><p class="s-muted">${plan ? `${U.patch.fixtures.length} Lampen geladen${U.patch.plan?.source ? " aus " + esc(U.patch.plan.source) : ""}.` : "Kein Plan geladen."}</p>
+      <button class="s-big amber" id="pFile">Datei wählen <small>· CSV oder MVR</small></button>
+      <button class="s-big dark" id="pPaste">Liste als Text einfügen</button>
+      ${window.DEMO_CSV ? '<button class="s-big dark" id="pDemo">Beispiel: Messestand</button>' : ""}
+      ${plan ? '<button class="s-big dark" id="pDel">Plan entfernen</button>' : ""}
+      <p class="s-muted small">Spalten: FID; Lampe; Mode; Adresse (z. B. 1.121); Kanäle – Trennzeichen ; oder ,. Ohne Plan: Adressieren setzt Modus und Startadresse direkt, Testen läuft nach Strang.</p>`, (b) => {
+      $("#pFile", b).onclick = () => { closeSheet(); $("#sFile").click(); };
+      $("#pPaste", b).onclick = pasteSheet;
+      const d = $("#pDemo", b); if (d) d.onclick = async () => { closeSheet(); await importCsv(window.DEMO_CSV, "Beispiel Messestand"); };
+      const x = $("#pDel", b); if (x) x.onclick = async () => { await api("/api/simple/plan_clear", {}); U.patch = await api("/api/patch"); U.check = null; closeSheet(); toast("Plan entfernt"); render(); };
+    });
+  }
+  function pasteSheet() {
+    sheet(`<h2>Liste einfügen</h2><p class="s-muted">Aus Excel, Numbers oder einer Mail kopieren und hier einfügen – erste Zeile mit den Spaltennamen.</p>
+      <textarea id="pText" class="s-text" placeholder="FID;Lampe;Mode;Adresse&#10;101;Robe Spiider;Mode 1;1.1&#10;102;Robe Spiider;Mode 1;1.49"></textarea>
+      <button class="s-big amber" id="pOk">Übernehmen</button>`, (b) => {
+      $("#pOk", b).onclick = async () => { const t = $("#pText", b).value; if (!t.trim()) return toast("Nichts eingefügt", true); if (await importCsv(t.replace(/\t/g, ";"), "eingefügt")) closeSheet(); };
+    });
+  }
+  async function importCsv(text, source) {
+    const r = await api("/api/patch/import", { csv: text, universe_offset: -1, replace: true });
+    if (r.ok === false) { toast(r.error || "Plan nicht lesbar", true); return false; }
+    if (source) await api("/api/simple/plan_source", { source });
+    U.patch = await api("/api/patch"); U.check = null;
+    toast(`Plan geladen: ${U.patch.fixtures.length} Lampen`);
+    render(); return true;
+  }
   async function loadPlanFile(file) {
-    let r;
+    if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") return toast("PDF kann die App nicht lesen – den Plan als CSV oder MVR exportieren oder die Liste als Text einfügen", true);
+    if (/\.(xlsx?|numbers|ods)$/i.test(file.name)) return toast("Tabellen bitte als CSV speichern – oder Zellen kopieren und unter Plan › „Liste als Text einfügen“ einfügen", true);
     if (/\.mvr$/i.test(file.name)) {
       const buf = new Uint8Array(await file.arrayBuffer()); let bin = "";
       for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-      r = await api("/api/patch/import_mvr", { name: file.name, data: btoa(bin), universe_offset: -1, replace: true });
-    } else r = await api("/api/patch/import", { csv: await file.text(), universe_offset: -1, replace: true });
-    if (r.ok === false) return toast(r.error || "Plan nicht lesbar", true);
-    U.patch = await api("/api/patch"); U.check = null;
-    toast(`Plan geladen: ${U.patch.fixtures.length} Lampen`);
-    render();
+      const r = await api("/api/patch/import_mvr", { name: file.name, data: btoa(bin), universe_offset: -1, replace: true });
+      if (r.ok === false) return toast(r.error || "MVR nicht lesbar", true);
+      U.patch = await api("/api/patch"); U.check = null;
+      toast(`Plan geladen: ${U.patch.fixtures.length} Lampen`); return render();
+    }
+    let text = await file.text();
+    if (/^PK/.test(text)) return toast("Diese Datei ist kein CSV – bitte als CSV (Trennzeichen ;) speichern", true);
+    await importCsv(text, file.name);
   }
 
   // ------------------------------------------------------------ PRÜFEN
@@ -204,7 +228,7 @@
       <div class="s-sticky"><button class="s-big green" id="sRecheck">Neu prüfen</button></div>`;
   };
   BIND.check = (el) => {
-    const l = $("#sLoad", el); if (l) l.onclick = () => $("#sFile").click();
+    const l = $("#sLoad", el); if (l) l.onclick = planSheet;
     if (!U.check || U.checking) return;
     const P = problems(U.check);
     $$("[data-p]", el).forEach((b) => (b.onclick = () => problemAction(P[+b.dataset.p], b)));
@@ -345,7 +369,7 @@
       <div class="s-pad">${keys.map((k) => `<button class="s-key ${k === "OK" ? "ok" : ""}" data-k="${k}" aria-label="${k === "⌫" ? "Löschen" : k === "OK" ? "Setzen und nächste Lampe" : k}">${k}</button>`).join("")}</div>`;
   };
   BIND.addr = (el) => {
-    const p = $("#aPlan", el); if (p) p.onclick = () => (hasPlan() ? toast("Plan ist geladen – Start › Plan zum Entfernen") : $("#sFile").click());
+    const p = $("#aPlan", el); if (p) p.onclick = planSheet;
     const d = $("#aDisc", el); if (d) d.onclick = async () => { await discoverAndWait(); loadTypes(true); };
     if (!U.types || !U.types.length) return;
     const t = curType();
@@ -460,7 +484,7 @@
       <div class="s-litbar hidden" id="sLitBar"><span id="sLitText"></span><button id="sLitOff">Aus</button></div>
       <div class="s-sheet hidden" id="sSheet"><div class="s-sheetin"><button class="s-icon s-close" id="sSheetClose" aria-label="Schließen">${ICON.x}</button><div id="sSheetBody"></div></div></div>
       <div class="s-toast hidden" id="sToast"></div>
-      <input type="file" id="sFile" accept=".csv,.txt,.mvr,text/csv" class="hidden">`;
+      <input type="file" id="sFile" class="hidden">`;
     document.body.appendChild(root);
     document.body.classList.add("simple-on");
     $("#sSheetClose").onclick = closeSheet;
