@@ -1,0 +1,236 @@
+// ------------------------------------------------------------ WERKZEUGE
+SCREENS.tools = () => {
+  const row = (go, icon, title, sub) => `<button class="trow" data-go="${go}"><span class="tricon">${icon}</span><span class="ttext"><b>${title}</b><small>${sub}</small></span>${ICON.next}</button>`;
+  return header("Werkzeuge") + `<div class="card tlist">
+      ${row("devices", ICON.lamp, "Lampen", `${liveDevs().length} per RDM · Details, Temperatur, Stunden`)}
+      ${row("dmx", ICON.sliders, "DMX-Kanäle", "Einzelne Kanäle setzen und ansehen")}
+      ${row("abbau", ICON.box, "Abbau", "Lampen fürs Lager zurücksetzen")}
+      ${row("conn", ICON.wifi, "Verbindung", realNodes().length ? `${nodeText()}` : "Hilfe, wenn der Node fehlt")}</div>
+    <div class="card tlist">
+      ${row("settings", ICON.set, "Einstellungen", "Hell/Dunkel, Vibration, Netz")}
+      ${row("log", ICON.list, "Meldungen", "Was die App zuletzt gemacht hat")}
+      ${row("lic", ICON.info, "Über die App", `Version ${esc(appVersion())} · Lizenzen`)}</div>
+    ${UPD ? `<button class="btn wide" id="tUpd">${ICON.refresh} Nach Updates suchen</button>` : ""}`;
+};
+BIND.tools = (el) => { const u = $("#tUpd", el); if (u) u.onclick = () => checkUpdate(true); };
+function appVersion() { try { return UPD ? JSON.parse(UPD.info()).version : NET_VERSION(); } catch (e) { return "?"; } }
+function NET_VERSION() { try { return window.NativeUdp ? window.NativeUdp.version() : "Browser"; } catch (e) { return "?"; } }
+
+// ------------------------------------------------------------ Lampen (RDM) – Liste nach Typ
+SCREENS.devices = () => {
+  const all = U.devices.filter((d) => d.info || d.missing), g = {};
+  all.forEach((d) => (g[d.model || "Unbekannt"] ||= []).push(d));
+  const F = U.patch.fixtures || [];
+  // FID: fest zugeordnet, sonst die Plan-Lampe auf derselben Adresse (wenn eindeutig)
+  const fidOf = (d) => { const f = F.find((x) => x.uid === d.uid); if (f) return f.fid; if (!d.info) return null;
+    const m = F.filter((x) => !x.uid && x.universe === d.universe && x.address === d.info.start_address); return m.length === 1 ? m[0].fid : null; };
+  const groups = Object.keys(g).sort((a, b) => g[b].length - g[a].length).map((m) => {
+    const l = g[m].sort((a, b) => a.universe - b.universe || (a.info?.start_address || 0) - (b.info?.start_address || 0));
+    return `<h3>${esc(m)} <span class="muted">· ${l.length}</span></h3><div class="card dlist">${l.map((d) => { const fid = fidOf(d);
+      return `<button class="drow ${d.missing ? "gone" : ""}" data-dev="${esc(d.uid)}"><span class="dfid ${fid != null ? "" : "nofid"}">${fid != null ? esc(fid) : ICON.lamp}</span>
+        <span class="dmain"><b>${d.info ? `${uNum(d.universe)}.${d.info.start_address}` : "?"}</b><small>${d.missing ? "antwortet nicht" : `${d.info?.footprint || "?"}ch${d.personality_name ? " · " + esc(d.personality_name) : ""}${d.label ? " · " + esc(d.label) : ""}`}</small></span>
+        ${d.identify ? '<span class="tag warn">blinkt</span>' : ""}${ICON.next}</button>`; }).join("")}</div>`;
+  }).join("");
+  return header("Lampen", `<button class="icon" id="dDisc" aria-label="Neu suchen">${ICON.refresh}</button>`)
+    + (U.status.busy ? `<div class="card center"><div class="spin"></div><p>${esc(U.status.busy)}</p></div>` : "")
+    + (groups || `<div class="card"><p>Noch keine Lampe per RDM gefunden.</p></div>`);
+};
+BIND.devices = (el) => {
+  $("#dDisc", el).onclick = async () => { await discoverAndWait(); render(); };
+  $$("[data-dev]", el).forEach((b) => (b.onclick = () => { U.dev = b.dataset.dev; go("detail"); }));
+};
+REFRESH.devices = (w) => { if (w !== "status" || U.status.busy) later("devs", render, 300); };
+
+// ------------------------------------------------------------ Lampe im Detail
+SCREENS.detail = () => {
+  const d = U.devices.find((x) => x.uid === U.dev);
+  if (!d) return header("Lampe") + `<div class="card"><p>Lampe nicht mehr da.</p></div>`;
+  const det = U.det && U.det.uid === d.uid ? U.det.details : null, i = d.info || {};
+  const row = (k, v) => `<div class="srow"><span class="slabel">${k}</span><span class="sval left">${v}</span></div>`;
+  const mrow = (k, v) => `<div class="srow"><span class="slabel grow">${k}</span><span class="sval val">${v}</span></div>`;
+  const sensors = det ? det.sensors.filter((s) => s.value != null).map((s) => mrow(esc(s.description || "Sensor " + s.sensor), `<b class="${s.alarm ? "badtxt" : ""}">${s.value} ${esc(s.unit_name)}</b>${s.highest != null ? ` <small class="muted">(max ${s.highest})</small>` : ""}`)).join("") : "";
+  const hours = det ? Object.entries(det.hours).map(([k, v]) => mrow(esc(k), `<b>${esc(v)}</b>`)).join("") : "";
+  const status = det && det.status.length ? det.status.map((s) => mrow(esc(s.type), `Meldung ${s.status_id}`)).join("") : "";
+  return header(esc(d.model || "Lampe"), `<button class="icon" id="lRe" aria-label="Neu einlesen">${ICON.refresh}</button>`) + `
+    <button class="big ${d.identify ? "amber" : "dark"}" id="lId">${d.identify ? "Blinkt – stoppen" : "Blinken lassen"}</button>
+    <div class="card list">
+      ${row("Adresse", `<button class="valbtn" id="lAddr">${uNum(d.universe)}.${i.start_address ?? "?"} ✎</button>`)}
+      ${row("Kanäle", `${i.footprint ?? "?"}${d.personality_name ? " · " + esc(d.personality_name) : ""}`)}
+      ${row("Label", `<button class="valbtn" id="lLabel">${esc(d.label) || "<span class='muted'>leer</span>"} ✎</button>`)}
+      ${row("Hersteller", esc(d.manufacturer || "?"))}${row("UID", `<code>${esc(d.uid)}</code>`)}${d.software ? row("Software", esc(d.software)) : ""}
+      ${d.missing ? row("Zustand", `<b class="badtxt">antwortet nicht</b>`) : ""}</div>
+    ${det && det.personalities.length ? `<h3>Modus</h3><div class="modes mgrid">${det.personalities.map((p) => `<button class="mchip ${p.personality === i.personality ? "cur" : ""}" data-pers="${p.personality}"><span>${p.footprint ?? "?"}ch</span><small>${esc(p.description)}</small></button>`).join("")}</div>` : ""}
+    ${det ? (sensors || hours ? `<h3>Messwerte</h3><div class="card list">${sensors}${hours}</div>` : `<p class="muted">Die Lampe meldet keine Temperaturen oder Stunden.</p>`) + (status ? `<h3>Meldungen der Lampe</h3><div class="card list">${status}</div>` : "")
+      : `<div class="card center"><div class="spin"></div><p class="muted">Messwerte werden gelesen …</p></div>`}`;
+};
+async function loadDetail() {
+  const uid = U.dev; U.det = null;
+  const r = await api("/api/rdm/details", { uid });
+  if (U.dev !== uid) return;
+  U.det = r && r.details ? r : { uid, details: { sensors: [], hours: {}, status: [], personalities: [] } };
+  if (U.screen === "detail") render();
+}
+BIND.detail = (el) => {
+  const d = U.devices.find((x) => x.uid === U.dev); if (!d) return;
+  $("#lRe", el).onclick = () => { U.det = null; render(); loadDetail(); };
+  $("#lId", el).onclick = async () => { await api("/api/rdm/identify", { uid: d.uid, on: !d.identify }); };
+  $("#lAddr", el).onclick = async () => {
+    const a = await askNumber("Startadresse", `${esc(d.model)} · ${d.info?.footprint || 1} Kanäle`, d.info?.start_address, 512); if (!a) return;
+    const r = await api("/api/rdm/address", { uid: d.uid, address: a }); vib(r.ok ? "ok" : "err"); toast(r.ok ? `Adresse ${a} gesetzt` : r.error, !r.ok);
+  };
+  $("#lLabel", el).onclick = () => sheet(`<h2>Label</h2><p class="muted">Steht im Display der Lampe (max. 32 Zeichen).</p><input class="text" id="lbl" maxlength="32" value="${esc(d.label)}"><button class="big amber" id="lblOk">Speichern</button>`, (b) => {
+    $("#lbl", b).focus(); $("#lblOk", b).onclick = async () => { const r = await api("/api/rdm/label", { uid: d.uid, label: $("#lbl", b).value }); closeSheet(); toast(r.ok ? "Label gesetzt" : r.error, !r.ok); };
+  });
+  $$("[data-pers]", el).forEach((b) => (b.onclick = async () => {
+    const p = +b.dataset.pers; if (p === d.info?.personality) return;
+    b.disabled = true; const r = await api("/api/rdm/personality", { uid: d.uid, personality: p }); vib(r.ok ? "ok" : "err"); toast(r.ok ? "Modus gesetzt" : r.error, !r.ok); loadDetail();
+  }));
+};
+ENTER.detail = loadDetail;
+LEAVE.detail = () => { const d = U.devices.find((x) => x.uid === U.dev); if (d && d.identify) api("/api/rdm/identify", { uid: d.uid, on: false }); };
+REFRESH.detail = (w) => { if (w === "devices") later("det", () => { if (!sheetOpen()) render(); }, 200); };
+
+// ------------------------------------------------------------ DMX-Kanäle
+let dmxFrame = null;
+SCREENS.dmx = () => {
+  const D = U.dmx, us = [...new Set(U.lines.map((p) => p.universe).concat(U.status.active || []))].sort((a, b) => a - b);
+  if (!us.includes(D.u)) us.unshift(D.u);
+  return header("DMX-Kanäle") + `
+    <div class="chips">${us.map((u) => `<button class="chip ${u === D.u ? "sel" : ""}" data-u="${u}"><b>Univ. ${uNum(u)}</b><small>${U.lines.filter((p) => p.universe === u).map((p) => "Port " + p.port).join(", ") || "frei"}</small></button>`).join("")}<button class="chip" id="dU"><b>…</b><small>anderes</small></button></div>
+    <div class="card dmxsel"><button class="valbtn big" id="dCh">Kanal ${D.ch}</button><span class="dmxval" id="dVal">0</span></div>
+    <input type="range" class="slider" id="dSl" min="0" max="255" value="0">
+    <div class="three"><button class="btn" data-v="0">0</button><button class="btn" data-v="128">50 %</button><button class="btn" data-v="255">Voll</button></div>
+    <div class="card"><label class="field">Mehrere Kanäle: Kanäle @ Wert<input id="dCmd" placeholder="1-24@255 · 1+5+9@50% · alle@0" autocapitalize="off"></label><button class="act amber" id="dGo">Setzen</button></div>
+    <div class="label">Ausgabe Universum ${uNum(D.u)} <span class="muted" id="dSend"></span></div>
+    <canvas class="dmxgrid" id="dGrid"></canvas>
+    <button class="btn wide" id="dClr">Alle Kanäle dieses Universums auf 0</button>
+    ${foreignWarn()}`;
+};
+function dmxSet(v) {
+  const D = U.dmx; v = clamp(Math.round(v), 0, 255);
+  ws.send(JSON.stringify({ set: { universe: D.u, values: { [D.ch]: v } } }));
+  if (!U.status.output_on) api("/api/output", { on: true });
+  const e = $("#dVal"); if (e) e.textContent = v; const s = $("#dSl"); if (s && +s.value !== v) s.value = v;
+}
+function drawDmx() {
+  const cv = $("#dGrid"); if (!cv || !dmxFrame) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, cols = 16, cw = W / cols, ch = 22, H = Math.ceil(512 / cols) * ch;
+  if (cv.height !== Math.round(H * dpr) || cv.width !== Math.round(W * dpr)) { cv.style.height = H + "px"; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const x = cv.getContext("2d"); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H); x.font = "9px system-ui"; x.textBaseline = "middle"; x.textAlign = "center";
+  for (let i = 0; i < 512; i++) {
+    const v = dmxFrame.values[i] || 0, X = (i % cols) * cw, Y = Math.floor(i / cols) * ch;
+    x.fillStyle = THEME.line; x.fillRect(X + 1, Y + 1, cw - 2, ch - 2);
+    if (v) { x.fillStyle = THEME.amber; x.globalAlpha = 0.25 + 0.75 * v / 255; x.fillRect(X + 1, Y + 1 + (ch - 2) * (1 - v / 255), cw - 2, (ch - 2) * v / 255); x.globalAlpha = 1; }
+    if (i + 1 === U.dmx.ch) { x.strokeStyle = THEME.text; x.lineWidth = 2; x.strokeRect(X + 1, Y + 1, cw - 2, ch - 2); }
+    x.fillStyle = v > 140 ? "#111" : THEME.muted; x.fillText(i + 1, X + cw / 2, Y + ch / 2);
+  }
+  const s = $("#dSend"); if (s) s.textContent = dmxFrame.sending ? "· wird gesendet" : "· wird nicht gesendet";
+}
+const dmxWs = (m) => { if (m.type === "frame" && U.screen === "dmx" && m.data.universe === U.dmx.u) { dmxFrame = m.data; drawDmx(); } };
+BIND.dmx = (el) => {
+  const D = U.dmx;
+  $$("[data-u]", el).forEach((b) => (b.onclick = () => { D.u = +b.dataset.u; ws.send(JSON.stringify({ watch: D.u })); render(); }));
+  $("#dU", el).onclick = async () => { const u = await askNumber("Universum", "Art-Net-Universum 1–32768", uNum(D.u), 32768); if (u) { D.u = u - 1; ws.send(JSON.stringify({ watch: D.u })); render(); } };
+  $("#dCh", el).onclick = async () => { const c = await askNumber("Kanal", `Universum ${uNum(D.u)}`, D.ch, 512); if (c) { D.ch = c; render(); } };
+  $("#dSl", el).oninput = (e) => dmxSet(+e.target.value);
+  $$("[data-v]", el).forEach((b) => (b.onclick = () => dmxSet(+b.dataset.v)));
+  const cmd = async () => { const r = await api("/api/dmx/set", { universe: D.u, command: $("#dCmd").value }); if (r.ok === false) return toast(r.error, true); if (!U.status.output_on) api("/api/output", { on: true }); toast(`${r.count} Kanäle auf ${r.value}`); };
+  $("#dGo", el).onclick = cmd; $("#dCmd", el).onkeydown = (e) => { if (e.key === "Enter") cmd(); };
+  $("#dClr", el).onclick = () => api("/api/dmx/clear", { universe: D.u });
+  const g = $("#dGrid", el);
+  g.onclick = (e) => { const r = g.getBoundingClientRect(), c = Math.floor((e.clientX - r.left) / (r.width / 16)), row = Math.floor((e.clientY - r.top) / 22); D.ch = clamp(row * 16 + c + 1, 1, 512); render(); };
+  if (dmxFrame) { const v = dmxFrame.values[D.ch - 1] || 0; $("#dVal", el).textContent = v; $("#dSl", el).value = v; drawDmx(); }
+};
+ENTER.dmx = async () => { if (!WSH.includes(dmxWs)) WSH.push(dmxWs); ws.send(JSON.stringify({ watch: U.dmx.u })); const r = await api("/api/simple/lines", {}); U.lines = r.ports || []; render(); };
+LEAVE.dmx = () => { ws.send(JSON.stringify({ watch: null })); dmxFrame = null; };
+
+// ------------------------------------------------------------ Abbau: alle Lampen eines Typs zurücksetzen
+SCREENS.abbau = () => {
+  const head = header("Abbau");
+  if (!U.types) return head + `<div class="card center"><div class="spin"></div><p>Lampen werden gelesen …</p></div>`;
+  if (!U.types.length) return head + `<div class="card"><p>Keine Lampe per RDM gefunden.</p></div>`;
+  return head + `<p class="muted">Setzt alle Lampen eines Typs auf eine Startadresse und einen Modus – z. B. bevor sie ins Lager gehen. Die Lampen müssen dafür noch am Node hängen.</p>
+    ${U.status.busy && /Abbau/.test(U.status.busy) ? `<div class="card center"><div class="spin"></div><p>${esc(U.status.busy)}</p></div>` : ""}
+    ${U.types.map((t, i) => { const mk = Object.keys(t.mix); return `<div class="card abrow"><div><b>${esc(t.model)}</b><small class="muted">${t.count} Lampen · ${mk.map((p) => `${t.mix[p]}× ${modeLabel(t, p)}`).join(", ")}</small></div>
+      <button class="act amber" data-ab="${i}">Zurücksetzen</button></div>`; }).join("")}`;
+};
+BIND.abbau = (el) => $$("[data-ab]", el).forEach((b) => (b.onclick = () => {
+  const t = U.types[+b.dataset.ab];
+  AB = { t, addr: 1, pers: +Object.keys(t.mix).sort((x, y) => t.mix[y] - t.mix[x])[0], clear: true };
+  abbauSheet();
+}));
+let AB = null;
+function abbauSheet() {
+  const { t } = AB;
+  sheet(`<h2>${esc(t.model)} zurücksetzen</h2><p class="muted">Alle ${t.count} Lampen dieses Typs bekommen:</p>
+    <div class="card list"><div class="srow"><span class="slabel">Adresse</span><button class="valbtn" id="abAddr">${AB.addr} ✎</button></div></div>
+    <div class="label">Modus</div><div class="modes mgrid">${t.modes.map((m) => `<button class="mchip ${m.personality === AB.pers ? "cur" : ""}" data-abp="${m.personality}"><span>${modeLabel(t, m.personality)}</span><small>${esc(m.description)}</small></button>`).join("")}</div>
+    <label class="check"><input type="checkbox" id="abL" ${AB.clear ? "checked" : ""}><span>Label löschen</span></label>
+    <button class="big amber" id="abGo">Alle ${t.count} zurücksetzen</button><button class="big dark" id="abNo">Abbrechen</button>`, (b) => {
+    $("#abAddr", b).onclick = async () => { const a = await askNumber("Startadresse für alle", "meist 1", AB.addr, 512); if (a) AB.addr = a; abbauSheet(); };
+    $$("[data-abp]", b).forEach((x) => (x.onclick = () => { AB.pers = +x.dataset.abp; $$("[data-abp]", b).forEach((y) => y.classList.toggle("cur", y === x)); }));
+    $("#abL", b).onchange = (e) => (AB.clear = e.target.checked);
+    $("#abNo", b).onclick = closeSheet;
+    $("#abGo", b).onclick = async () => {
+      const { addr, pers, clear } = AB;
+      closeSheet(); render();
+      const r = await api("/api/simple/reset_type", { model: t.model, address: addr, personality: pers, clear_label: clear });
+      vib(r.ok ? "done" : "err");
+      toast(r.ok ? `${r.done} Lampen auf Adresse ${addr}, ${modeLabel(t, pers)}` : r.error || `Fehler bei ${(r.failed || []).length} Lampen`, !r.ok);
+      U.types = null; render(); loadTypesAbbau();
+    };
+  });
+}
+async function loadTypesAbbau() { const r = await api("/api/simple/types", {}); U.types = r.types || []; if (U.screen === "abbau") render(); }
+ENTER.abbau = () => { U.types = null; render(); loadTypesAbbau(); };
+REFRESH.abbau = (w) => { if (w === "status") { if (!U.status.busy) return; later("ab", render, 200); } };
+
+// ------------------------------------------------------------ Einstellungen
+SCREENS.settings = () => {
+  const s = U.settings || {}, seg = (key, opts, cur) => `<div class="seg plain">${opts.map(([v, n]) => `<button data-${key}="${v}" class="${String(cur) === String(v) ? "sel" : ""}">${n}</button>`).join("")}</div>`;
+  const tog = (id, on, title, sub) => `<label class="check card"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span>${title}${sub ? `<small>${sub}</small>` : ""}</span></label>`;
+  return header("Einstellungen") + `<div class="label">Darstellung</div>${seg("th", [["auto", "Automatisch"], ["light", "Hell"], ["dark", "Dunkel"]], PREF.theme)}
+    <p class="muted small">Hell ist in hellen Hallen und in der Sonne besser lesbar.</p>
+    ${tog("sVib", PREF.vibrate, "Vibration", "kurz bei Erfolg, doppelt bei Fehlern")}
+    ${tog("sVol", PREF.volkeys, "Lautstärketasten zum Weiterschalten", "beim Adressieren, in der Sichtprüfung und im Chaser von Hand")}
+    ${tog("sLive", PREF.live, "Live-Prüfen", "sucht im Prüfen-Bildschirm laufend nach Lampen")}
+    <div class="label">Netz</div>
+    <div class="card list"><div class="srow"><span class="slabel">Broadcast</span><button class="valbtn" id="sBc">${esc(s.broadcast === "auto" || !s.broadcast ? "automatisch (WLAN)" : s.broadcast)} ✎</button></div></div>
+    <div class="label">RDM-Wartezeit je Anfrage</div>${seg("rt", [[1, "1 s"], [1.5, "1,5 s"], [3, "3 s"]], s.rdm_timeout)}
+    <div class="label">Dauer der Lampensuche</div>${seg("dw", [[2, "2 s"], [4, "4 s"], [8, "8 s"]], s.discovery_wait)}
+    ${tog("sCk", s.rdm_include_checksum !== false, "RDM mit Prüfsumme senden", "nur ausschalten, wenn ein Node das verlangt")}`;
+};
+BIND.settings = (el) => {
+  const set = async (b) => { U.settings = (await api("/api/settings", b)).settings; render(); };
+  $$("[data-th]", el).forEach((b) => (b.onclick = () => { PREF.theme = b.dataset.th; savePref(); applyTheme(); render(); }));
+  $("#sVib", el).onchange = (e) => { PREF.vibrate = e.target.checked; savePref(); vib("ok"); };
+  $("#sVol", el).onchange = (e) => { PREF.volkeys = e.target.checked; savePref(); };
+  $("#sLive", el).onchange = (e) => { PREF.live = e.target.checked; savePref(); };
+  $$("[data-rt]", el).forEach((b) => (b.onclick = () => set({ rdm_timeout: +b.dataset.rt })));
+  $$("[data-dw]", el).forEach((b) => (b.onclick = () => set({ discovery_wait: +b.dataset.dw })));
+  $("#sCk", el).onchange = (e) => set({ rdm_include_checksum: e.target.checked });
+  $("#sBc", el).onclick = () => sheet(`<h2>Broadcast-Adresse</h2><p class="muted">„auto“ nimmt das WLAN-Netz. Feste Adresse z. B. 2.255.255.255, wenn der Node im 2.x-Netz bleiben soll und der Router dieses Netz verteilt.</p>
+    <input class="text" id="bcIn" value="${esc((U.settings || {}).broadcast || "auto")}" autocapitalize="off"><button class="big amber" id="bcOk">Speichern</button>`, (b) => {
+    $("#bcOk", b).onclick = async () => { const v = $("#bcIn", b).value.trim() || "auto"; if (v !== "auto" && !/^\d+\.\d+\.\d+\.\d+$/.test(v)) return toast("Bitte eine IP-Adresse oder auto", true); closeSheet(); await set({ broadcast: v }); api("/api/poll", {}); };
+  });
+};
+ENTER.settings = async () => { U.settings = (await api("/api/simple/settings", {})).settings; render(); };
+
+// ------------------------------------------------------------ Meldungen
+SCREENS.log = () => header("Meldungen", `<button class="icon" id="lgShare" aria-label="Teilen">${ICON.share}</button>`) + `<div class="card loglist">${U.log.slice(-150).reverse().map((e) =>
+  `<div class="logrow ${e.level}"><span>${new Date(e.t * 1000).toLocaleTimeString("de-DE")}</span><span>${esc(e.msg)}</span></div>`).join("") || "<p class='muted'>Noch keine Meldungen.</p>"}</div>`;
+BIND.log = (el) => {
+  $("#lgShare", el).onclick = () => {
+    const t = U.log.map((e) => `${new Date(e.t * 1000).toLocaleString("de-DE")}  ${e.level.toUpperCase()}  ${e.msg}`).join("\n");
+    if (NAPP && NAPP.shareText) NAPP.shareText(t, "RDM-Tool Meldungen"); else shareFile("rdm-tool-meldungen.txt", enc8(t), "text/plain", "RDM-Tool Meldungen");
+  };
+};
+
+// ------------------------------------------------------------ Über die App
+SCREENS.lic = () => header("Über die App") + `<div class="card"><b>RDM-Tool ${esc(appVersion())}</b><p class="muted">Testen, Adressieren und Prüfen von Licht-Rigs über Art-Net und RDM. Läuft komplett auf dem Handy, ohne Internet.</p></div>
+  <div class="card"><b>Fremde Bestandteile</b><p class="muted"><b>Open Fixture Library</b> – Lampen-Bibliothek, MIT-Lizenz.<br><b>pdf.js</b> (Mozilla) – PDF-Pläne lesen, Apache-Lizenz 2.0.</p>
+    <div class="two"><button class="btn" data-lic="OFL-LICENSE.txt">OFL-Lizenz</button><button class="btn" data-lic="lib/PDFJS-LICENSE.txt">pdf.js-Lizenz</button></div></div>`;
+BIND.lic = (el) => $$("[data-lic]", el).forEach((b) => (b.onclick = async () => {
+  let t = ""; try { t = await (await fetch(b.dataset.lic)).text(); } catch (e) { t = "Lizenztext nicht gefunden."; }
+  sheet(`<h2>Lizenz</h2><pre class="lic">${esc(t)}</pre>`);
+}));

@@ -38,6 +38,10 @@ async function assign(f, uid, b) {
   return [200, { ok: true, fixture: f, steps, warnings }];
 }
 async function program(b) {
+  if (b.id != null) {
+    const f = st.patch.fixtures.find((x) => x.id === +b.id);
+    return f ? assign(f, b.uid, b) : [404, { ok: false, error: "Lampe steht nicht im Plan" }];
+  }
   const fid = parseInt(b.fid, 10);
   if (isNaN(fid)) return [400, { ok: false, error: "Bitte eine Fixture-Nummer eingeben" }];
   const f = st.patch.fixtures.find((x) => x.fid === fid);

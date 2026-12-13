@@ -1,4 +1,4 @@
-// ---------------------------------------------------------------- Einfache Oberfläche: Typen, Modus für alle, Chaser nach FID/Strang/Liste
+// ---------------------------------------------------------------- Oberfläche: Typen, Modus für alle, Chaser, Pläne, Abbau
 const persCache = {}; // Modell -> Personalities (per RDM gelesen)
 const slotCache = {}; // Modell|Personality -> Slot-Rollen
 const liveDevs = () => Object.values(st.devices).filter((d) => !d.missing && d.info);
@@ -38,6 +38,11 @@ async function simpleTypes(refresh) {
   return { ok: true, types: out.sort((a, b) => b.count - a.count || a.model.localeCompare(b.model)), plan: st.patch.fixtures.length };
 }
 
+function persName(model, p) {
+  const m = (persCache[model] || []).find((x) => x.personality === p);
+  return m && m.footprint ? `${m.footprint}ch` : `Modus ${p}`;
+}
+
 async function simpleTypeMode(b) {
   const want = +b.personality, l = liveDevs().filter((d) => d.model === b.model && d.info.personality !== want);
   if (!l.length) return { ok: true, changed: 0, failed: [] };
@@ -47,28 +52,68 @@ async function simpleTypeMode(b) {
   try {
     for (const d of l) { const r = await setPers(d.uid, want); if (!r.ok) failed.push(d.label || d.uid); done++; busy(); }
   } finally { st.busy = ""; emit("status", statusJson()); }
-  log(failed.length ? "warn" : "info", `${b.model}: Modus ${want} an ${done - failed.length} von ${l.length} Lampen gesetzt` + (failed.length ? ` – Fehler bei ${failed.join(", ")}` : ""));
+  log(failed.length ? "warn" : "info", `${b.model}: ${persName(b.model, want)} an ${done - failed.length} von ${l.length} Lampen gesetzt` + (failed.length ? ` – Fehler bei ${failed.join(", ")}` : ""));
   emit("devices", devicesJson());
   return { ok: !failed.length, changed: done - failed.length, failed };
 }
 
+// Abbau: alle Lampen eines Typs auf eine Startadresse und einen Modus zurücksetzen
+async function simpleResetType(b) {
+  const l = liveDevs().filter((d) => d.model === b.model);
+  if (!l.length) return [400, { ok: false, error: "Keine Lampe dieses Typs gefunden" }];
+  const addr = Math.max(1, Math.min(512, +b.address || 1)), pers = +b.personality || null;
+  let done = 0; const failed = [];
+  const busy = () => { st.busy = `Abbau: ${done} von ${l.length} zurückgesetzt`; emit("status", statusJson()); };
+  busy();
+  try {
+    for (const d of l) {
+      let ok = true;
+      if (pers && d.info.personality !== pers) ok = (await setPers(d.uid, pers)).ok && ok;
+      if (d.info.start_address !== addr) ok = (await setAddress(d.uid, addr)).ok && ok;
+      if (b.clear_label !== false && d.label) await setLabel(d.uid, "");
+      if (d.identify) await identify(d.uid, false);
+      st.patch.fixtures.forEach((f) => { if (f.uid === d.uid) f.uid = null; });
+      if (!ok) failed.push(d.label || d.uid);
+      done++; busy();
+    }
+  } finally { st.busy = ""; emit("status", statusJson()); }
+  savePatch(); emit("devices", devicesJson());
+  log(failed.length ? "warn" : "info", `Abbau ${b.model}: ${done - failed.length} von ${l.length} Lampen auf Adresse ${addr}${pers ? ", " + persName(b.model, pers) : ""}` + (failed.length ? ` – Fehler bei ${failed.join(", ")}` : ""));
+  return { ok: !failed.length, done: done - failed.length, total: l.length, failed };
+}
+
+// Chaser: nach FID, nach Strang (RDM-Lampen + Plan-Lampen ohne RDM), nach Adressblöcken oder eine feste Liste
+function colorOf(b) { const c = String(b.color || "#ffffff").replace("#", ""); return [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) || 0); }
+async function prepare(list, color, lvl) {
+  for (const f of list) {
+    if (f.id == null) continue;
+    const src = PROG.get(f.id), fixed = src ? PROG.fixed(src, color, lvl) : null;
+    if (fixed) { f.fixed = fixed; continue; }
+    if (!f.slots) { const d = devForFixture(f); if (d) f.slots = await slotsForDev(d); }
+    if (!f.slots && !Object.keys(f.preset || {}).length && (f.footprint || 1) <= 4) f.all = true; // einfache Fluter: alle Kanäle voll
+  }
+}
 async function simpleWalk(b) {
-  const c = String(b.color || "#ffffff").replace("#", ""), color = [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) || 0), lvl = 255;
+  const color = colorOf(b), lvl = 255;
   let list = [];
   if (b.source === "line") {
-    const l = liveDevs().filter((d) => d.universe === +b.universe).sort((a, x) => a.info.start_address - x.info.start_address);
-    for (const d of l) list.push({ id: null, uid: d.uid, fid: fidOf(d.uid), name: d.label || d.model, model: d.model, universe: d.universe, address: d.info.start_address, footprint: d.info.footprint, preset: {}, slots: await slotsForDev(d) });
-    if (!list.length) return [400, { ok: false, error: "An diesem Port wurde keine RDM-Lampe gefunden" }];
+    const pa = +b.universe, l = liveDevs().filter((d) => d.universe === pa && (!b.node_ip || d.node_ip === b.node_ip));
+    for (const d of l) list.push({ id: null, uid: d.uid, fid: fidOf(d.uid), name: d.label || d.model, model: d.model, universe: d.universe, address: d.info.start_address, footprint: d.info.footprint, preset: {}, slots: await slotsForDev(d), rdm: true });
+    const taken = new Set(l.map((d) => d.info.start_address)), linked = new Set(l.map((d) => d.uid));
+    const extra = walkList({ universe: pa }).filter((f) => !(f.uid && linked.has(f.uid)) && !taken.has(f.address));
+    await prepare(extra, color, lvl);
+    list = list.concat(extra).sort((a, x) => a.address - x.address);
+    if (!list.length) return [400, { ok: false, error: "An diesem Port wurde keine Lampe gefunden" }];
+  } else if (b.source === "block") {
+    const pa = +b.universe, size = Math.max(1, Math.min(64, +b.size || 1)), from = Math.max(1, +b.from || 1), to = Math.min(512, +b.to || 512);
+    for (let a = from; a + size - 1 <= to && list.length < 512; a += size) list.push({ id: null, fid: null, name: `Adr. ${a}–${a + size - 1}`, universe: pa, address: a, footprint: size, preset: {}, all: true });
+    if (!list.length) return [400, { ok: false, error: "Bereich ist kleiner als ein Block" }];
   } else {
     const all = walkList({ order: "fid" });
     if (b.ids) { const pos = new Map(b.ids.map((id, i) => [+id, i])); list = all.filter((f) => pos.has(f.id)).sort((a, x) => pos.get(a.id) - pos.get(x.id)); }
     else list = walkList({ fid_from: b.fid_from, fid_to: b.fid_to, order: "fid" });
     if (!list.length) return [400, { ok: false, error: b.ids ? "Keine Lampen gewählt" : "Keine FIDs in diesem Bereich im Plan" }];
-    for (const f of list) {
-      const src = PROG.get(f.id), fixed = src ? PROG.fixed(src, color, lvl) : null;
-      if (fixed) { f.fixed = fixed; continue; }
-      if (!f.slots) { const d = devForFixture(f); if (d) f.slots = await slotsForDev(d); }
-    }
+    await prepare(list, color, lvl);
   }
   st.effect = new Walk(list, { interval: +b.interval || 0, all_on: !!b.all_on, color, level: lvl, title: b.title || "", style: "single" });
   st.output_on = true; st.blackout = false;
@@ -76,25 +121,105 @@ async function simpleWalk(b) {
   return { ok: true, count: list.length, status: statusJson() };
 }
 
+// ---------------------------------------------------------------- Pläne (Projekte) und Zeichnung als Hintergrund
+const PROJ = { list: STORE.get("projects") || [], cur: STORE.get("project_cur") || null };
+function projIndex() { STORE.set("projects", PROJ.list); STORE.set("project_cur", PROJ.cur); }
+function projStore() {
+  if (!PROJ.cur) return;
+  STORE.set("proj_" + PROJ.cur, st.patch);
+  const e = PROJ.list.find((p) => p.id === PROJ.cur);
+  if (e) { e.count = st.patch.fixtures.length; e.updated = Date.now(); projIndex(); }
+}
+function projNew(name) {
+  const id = "p" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+  name = String(name || "Plan").replace(/\.(csv|txt|mvr|pdf)$/i, "").slice(0, 60) || "Plan";
+  delete st.patch.plan.bg;
+  st.patch.plan.source = name;
+  PROJ.list.unshift({ id, name, count: st.patch.fixtures.length, created: Date.now(), updated: Date.now() });
+  PROJ.cur = id; projIndex(); savePatch(); STORE.set("proj_" + id, st.patch);
+  return id;
+}
+function projLoad(p) {
+  st.patch = { fixtures: [], model_presets: {}, model_slots: {}, model_profiles: {}, plan: {}, ...(p || {}) };
+  st.patch.fixtures = st.patch.fixtures.map(norm);
+  st.nextId = Math.max(0, ...st.patch.fixtures.map((f) => f.id || 0)) + 1;
+  PROG.cache.clear(); savePatch();
+}
+function projAPI(a, b) {
+  if (a === "projects") return { ok: true, cur: PROJ.cur, list: PROJ.list };
+  if (a === "project_open") {
+    const p = STORE.get("proj_" + b.id); if (!p) return [404, { ok: false, error: "Plan nicht gefunden" }];
+    projStore(); PROJ.cur = b.id; projIndex(); projLoad(p);
+    return { ok: true, count: st.patch.fixtures.length };
+  }
+  if (a === "project_close") { projStore(); PROJ.cur = null; projIndex(); projLoad({ model_slots: st.patch.model_slots, model_presets: st.patch.model_presets }); return { ok: true }; }
+  if (a === "project_rename") { const e = PROJ.list.find((p) => p.id === b.id); if (!e) return [404, { ok: false }]; e.name = String(b.name || "").trim().slice(0, 60) || e.name; if (b.id === PROJ.cur) { st.patch.plan.source = e.name; savePatch(); } projIndex(); return { ok: true }; }
+  if (a === "project_delete") {
+    PROJ.list = PROJ.list.filter((p) => p.id !== b.id); STORE.set("proj_" + b.id, null); STORE.set("bg_" + b.id, null);
+    if (PROJ.cur === b.id) { PROJ.cur = null; projLoad({ model_slots: st.patch.model_slots, model_presets: st.patch.model_presets }); }
+    projIndex(); return { ok: true };
+  }
+  if (a === "plan_bg") {
+    if (!PROJ.cur) return [400, { ok: false, error: "Kein Plan geladen" }];
+    if (b.data == null) return STORE.get("bg_" + PROJ.cur) || {};
+    if (!b.data) { STORE.set("bg_" + PROJ.cur, null); delete st.patch.plan.bg; savePatch(); return { ok: true }; }
+    const r = { x0: +b.x0 || 0, y0: +b.y0 || 0, w: +b.w, h: +b.h };
+    STORE.set("bg_" + PROJ.cur, { data: String(b.data), ...r });
+    st.patch.plan.bg = { ...r, v: Date.now() }; savePatch();
+    return { ok: true };
+  }
+  return null;
+}
+// alter Plan aus früheren Versionen -> als ersten Plan übernehmen
+if (!PROJ.list.length && st.patch.fixtures.length) {
+  const id = "p" + Date.now().toString(36), name = st.patch.plan.source || "Plan";
+  PROJ.list = [{ id, name, count: st.patch.fixtures.length, created: Date.now(), updated: Date.now() }]; PROJ.cur = id; projIndex(); STORE.set("proj_" + id, st.patch);
+}
+
+// ---------------------------------------------------------------- Router für die Oberfläche
 async function simpleAPI(a, b) {
   if (a === "types") return simpleTypes(!!b.refresh);
   if (a === "type_mode") return simpleTypeMode(b);
+  if (a === "reset_type") return simpleResetType(b);
   if (a === "walk") return simpleWalk(b);
+  if (a === "step") {
+    if (!(st.effect instanceof Walk)) return [400, { ok: false, error: "Kein Chaser aktiv" }];
+    const w = st.effect; w.index = (w.index + (+b.delta || 1) + w.list.length) % w.list.length; w.last = (performance.now() - w.t0) / 1000;
+    emit("status", statusJson()); return { ok: true, status: statusJson() };
+  }
   if (a === "stop") { st.effect = null; PROG.values = {}; PROG.highlight = false; PROG.single = null; PROG.test = null; emit("status", statusJson()); return { ok: true }; }
+  if (a === "live") { liveSet(b.on); return { ok: true, live: LIVE.on }; }
   if (a === "lines") {
-    const n = nodesJson().find((x) => !x.is_controller), ports = [];
-    if (n) Object.entries(n.ports).forEach(([i, pa]) => { if (pa >= 0) ports.push({ port: +i + 1, universe: pa, count: liveDevs().filter((d) => d.universe === pa).length }); });
-    return { ok: true, node: n ? n.short_name || n.ip : null, ports };
+    const nodes = Object.values(st.nodes).filter((n) => !n.is_controller).sort((x, y) => x.ip.localeCompare(y.ip, "de", { numeric: true })), out = [];
+    nodes.forEach((n) => Object.keys(n.ports).map(Number).sort((x, y) => x - y).forEach((i) => {
+      const pa = n.ports[i]; if (pa < 0) return;
+      out.push({ node: n.short_name || n.ip, ip: n.ip, port: i + 1, universe: pa, count: liveDevs().filter((d) => d.universe === pa && d.node_ip === n.ip).length,
+        plan: st.patch.fixtures.filter((f) => f.universe === pa).length });
+    }));
+    return { ok: true, nodes: nodes.length, ports: out };
   }
   if (a === "planview") {
     const c = runCheck(), byId = new Map(st.patch.fixtures.map((f) => [f.id, f])), off = (st.patch.plan && st.patch.plan.universe_offset) || 0;
     const out = [];
     c.fixtures.forEach((r) => { const f = byId.get(r.id); if (!f || f.x == null || f.y == null) return;
-      out.push({ id: r.id, fid: r.fid, model: r.model, x: f.x, y: f.y, u: f.universe - off, address: f.address, status: r.status, uid: r.uid || null, sel: b.model ? sameFamily(r.model, b.model) : false }); });
+      out.push({ id: r.id, fid: r.fid, name: f.name, model: r.model, x: f.x, y: f.y, u: f.universe - off, address: f.address, footprint: f.footprint, status: r.status, msg: r.msg || "",
+        uid: r.uid || null, sel: b.model ? sameFamily(r.model, b.model) : false }); });
     const sel = out.filter((f) => f.sel), good = (f) => f.status === "ok" || f.status === "visual_ok";
-    return { ok: true, fixtures: out, total: out.length, good: out.filter(good).length, sel_total: sel.length, sel_ok: sel.filter(good).length };
+    return { ok: true, cur: PROJ.cur, bg: st.patch.plan.bg || null, fixtures: out, total: out.length, good: out.filter(good).length, sel_total: sel.length, sel_ok: sel.filter(good).length };
   }
-  if (a === "plan_source") { st.patch.plan = { ...(st.patch.plan || {}), source: String(b.source || "").slice(0, 60) }; savePatch(); return { ok: true }; }
-  if (a === "plan_clear") { st.patch.fixtures = []; st.patch.plan = {}; savePatch(); return { ok: true }; }
-  return [404, { ok: false, error: "unbekannt" }];
+  if (a === "import") {
+    try { projStore(); const n = parseCsv(b.csv || "", b.universe_offset ?? -1, true); projNew(b.name || "Plan"); return { ok: true, count: n, project: PROJ.cur }; }
+    catch (e) { return [400, { ok: false, error: e.message }]; }
+  }
+  if (a === "import_mvr") {
+    projStore();
+    const r = await importMvr({ ...b, replace: true });
+    if (Array.isArray(r)) return r;
+    projNew(b.name || "MVR"); return { ...r, project: PROJ.cur };
+  }
+  if (a === "plan_source") { st.patch.plan = { ...(st.patch.plan || {}), source: String(b.source || "").slice(0, 60) }; const e = PROJ.list.find((p) => p.id === PROJ.cur); if (e) { e.name = st.patch.plan.source; projIndex(); } savePatch(); return { ok: true }; }
+  if (a === "plan_clear") return projAPI("project_close", b);
+  if (a === "log") return { ok: true, log: st.log.slice(-200) };
+  if (a === "settings") return { ok: true, settings: st.settings };
+  return projAPI(a, b) || [404, { ok: false, error: "unbekannt" }];
 }

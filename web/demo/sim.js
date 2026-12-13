@@ -109,7 +109,9 @@
 
   // ------------------------------------------------------------ DMX-Zustand für die Bühne
   const dmx = {};
+  let nodeOn = true;
   function recv(ip, u8) {
+    if (!nodeOn) return;
     if (ip !== NODE_IP && ip !== BCAST && !ip.endsWith(".255")) return;
     if (u8.length < 12 || u8[0] !== 65) return;
     const op = u8[8] | (u8[9] << 8);
@@ -137,6 +139,8 @@
 
   window.__devNet = () => ({ wifi: true, ip: PHONE_IP, prefix: 8, broadcast: BCAST, iface: "wlan0 (Demo)" });
   window.__devSend = (ip, u8) => recv(ip, u8);
-  window.__sim = { fixtures, buildRig, color, fp, dmx };
+  // Kabel ziehen/stecken (Tippen auf eine Lampe in der Bühne), Node ein/aus
+  function toggle(f) { f.alive = !f.alive; if (!f.alive) f.identify = 0; return f.alive; }
+  window.__sim = { fixtures, buildRig, color, fp, dmx, toggle, setNode: (on) => (nodeOn = !!on), nodeOn: () => nodeOn };
   if (window.DEMO_CSV) buildRig(window.DEMO_CSV);
 })();

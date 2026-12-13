@@ -2,6 +2,7 @@ package de.philmipp.rdm;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
@@ -9,6 +10,7 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -24,6 +26,7 @@ public class MainActivity extends Activity {
     private static final int FILE_REQ = 41;
     private WebView web;
     private UdpBridge udp;
+    private AppBridge app;
     private ValueCallback<Uri[]> fileCallback;
     private ConnectivityManager cm;
     private ConnectivityManager.NetworkCallback netCb;
@@ -62,6 +65,8 @@ public class MainActivity extends Activity {
         udp = new UdpBridge(this, web);
         web.addJavascriptInterface(udp, "NativeUdp");
         web.addJavascriptInterface(new Updater(this, web), "NativeUpdate");
+        app = new AppBridge(this);
+        web.addJavascriptInterface(app, "NativeApp");
         setContentView(web);
         bindToWifi();
         web.loadUrl("file:///android_asset/www/index.html");
@@ -109,6 +114,24 @@ public class MainActivity extends Activity {
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    /** Lautstärketasten schalten Lampen weiter, solange die Oberfläche das will */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int k = e.getKeyCode();
+        if (app != null && app.volumeKeys && (k == KeyEvent.KEYCODE_VOLUME_UP || k == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
+                web.evaluateJavascript("window.__volKey && window.__volKey(" + (k == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1) + ")", null);
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        if (web != null) web.evaluateJavascript("window.__themeChanged && window.__themeChanged()", null);
     }
 
     @Override

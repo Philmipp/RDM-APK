@@ -4,11 +4,13 @@ const DEFAULT_SETTINGS = { broadcast: "auto", extra_broadcasts: [], fps: 30, rdm
 const SRC_UID = (() => { let u = STORE.get("src_uid"); if (!u) { u = "7FF0:" + [0, 0, 0, 0].map(() => hex2(Math.floor(Math.random() * 256))).join(""); STORE.set("src_uid", u); } return u; })();
 const st = {
   settings: { ...DEFAULT_SETTINGS, ...(STORE.get("settings") || {}) }, nodes: {}, devices: {}, output_on: false, blackout: false,
-  universes: {}, active: new Set(), effect: null, busy: "", log: [], nextId: 1, foreign: {}, seq: {},
+  universes: {}, active: new Set(), effect: null, busy: "", log: [], nextId: 1, foreign: {}, seq: {}, lastFg: 0,
   patch: { fixtures: [], model_presets: {}, model_slots: {}, model_profiles: {}, plan: {}, ...(STORE.get("patch") || {}) },
 };
 st.nextId = Math.max(0, ...st.patch.fixtures.map((f) => f.id || 0)) + 1;
-const savePatch = () => { PROG.cache.clear(); emit("patch", patchJson()); later("patch", () => STORE.set("patch", st.patch)); };
+const savePatch = () => { PROG.cache.clear(); emit("patch", patchJson()); later("patch", () => { STORE.set("patch", st.patch); projStore(); }); };
+// Live-Prüfen (Schleife in 09_live.js)
+const LIVE = { on: false, timer: null, lastFlush: 0, quietUntil: 0, fails: {}, di: 0, ai: 0 };
 const saveSettings = () => STORE.set("settings", st.settings);
 function norm(f) {
   const num = (v) => (v === "" || v == null || isNaN(+String(v).replace(",", ".")) ? null : +String(v).replace(",", "."));
@@ -32,7 +34,7 @@ function foreignJson() {
     conflict: st.active.has(f.universe) && st.output_on && now - f.last < 3000 })).sort((a, b) => a.universe - b.universe);
 }
 const statusJson = () => ({ output_on: st.output_on, blackout: st.blackout, active: [...st.active].sort((a, b) => a - b), busy: st.busy,
-  effect: st.effect ? st.effect.describe() : null, foreign: foreignJson(), src_uid: SRC_UID, net: netInfo() });
+  effect: st.effect ? st.effect.describe() : null, foreign: foreignJson(), src_uid: SRC_UID, net: netInfo(), live: LIVE.on });
 const devPublic = (d) => { const { details, ...r } = d; return r; };
 const devicesJson = () => Object.values(st.devices).map(devPublic).sort((a, b) => a.universe - b.universe || (a.info?.start_address || 999) - (b.info?.start_address || 999) || a.uid.localeCompare(b.uid));
 const patchJson = () => clone(st.patch);
@@ -109,7 +111,12 @@ function onTodData(ip, d) {
   found.forEach((us) => {
     const dv = st.devices[us];
     if (!dv) { st.devices[us] = newDevice(us, ip, t.pa); fetchQueue = fetchQueue.then(() => fetchBasic(us)).catch(() => {}); changed = true; }
-    else { if (dv.missing || dv.node_ip !== ip || dv.universe !== t.pa) changed = true; Object.assign(dv, { node_ip: ip, universe: t.pa, missing: false, last_seen: Date.now() / 1000 }); }
+    else {
+      const back = dv.missing && !dv.dead;
+      if (back || dv.node_ip !== ip || dv.universe !== t.pa) changed = true;
+      Object.assign(dv, { node_ip: ip, universe: t.pa, missing: !!dv.dead, last_seen: Date.now() / 1000 });
+      if (back) fetchQueue = fetchQueue.then(() => fetchBasic(us)).catch(() => {});
+    }
   });
   Object.values(st.devices).forEach((dv) => {
     if (dv.node_ip === ip && dv.universe === t.pa && !found.has(dv.uid) && !dv.missing) {
@@ -149,15 +156,16 @@ function onArtRdm(ip, d) {
   if (!p) for (const [k, v] of pending) if (k.startsWith(us + "|") && v.pid === m.pid) { p = v; break; }
   if (p) p.resolve(m);
 }
-async function transact(dev, cc, pid, pd, sub) {
+async function transact(dev, cc, pid, pd, sub, opt = {}) {
   const dest = uidBytes(dev.uid), src = uidBytes(SRC_UID);
-  for (let a = 0; a <= st.settings.rdm_retries; a++) {
+  const retries = opt.retries ?? st.settings.rdm_retries, timeout = opt.timeout ?? st.settings.rdm_timeout;
+  for (let a = 0; a <= retries; a++) {
     tnCounter = (tnCounter + 1) & 255;
     const tn = tnCounter, pkt = rdmBuild(dest, src, tn, cc, pid, pd, sub);
     const payload = st.settings.rdm_include_checksum ? pkt.subarray(1) : pkt.subarray(1, pkt.length - 2);
     const key = dev.uid + "|" + tn;
     const res = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), st.settings.rdm_timeout * 1000);
+      const timer = setTimeout(() => resolve(null), timeout * 1000);
       pending.set(key, { pid, resolve: (m) => { clearTimeout(timer); resolve(m); } });
       udpSend(dev.node_ip, buildArtRdm(dev.universe, payload));
     });
@@ -173,7 +181,7 @@ async function rdmRequest(uid, cc, pid, pd = new Uint8Array(0), opt = {}) {
   const run = async () => {
     let collected = new Uint8Array(0), rcc = cc, rpid = pid, rpd = pd;
     for (let i = 0; i < 40; i++) {
-      const r = await transact(dev, rcc, rpid, rpd, sub);
+      const r = await transact(dev, rcc, rpid, rpd, sub, opt);
       if (!r) { if (!opt.quiet) log("warn", `${verb} ${name}: keine Antwort (Timeout)`, uid); return { ok: false, error: "Timeout – keine Antwort" }; }
       if (r.resp === RESP.ACK) {
         if (r.pid !== pid && rpid === PID.QUEUED) { rcc = cc; rpid = pid; rpd = pd; continue; }
@@ -189,6 +197,7 @@ async function rdmRequest(uid, cc, pid, pd = new Uint8Array(0), opt = {}) {
     }
     return { ok: false, error: "Zu viele Teilantworten" };
   };
+  if (!opt.bg) st.lastFg = Date.now();
   const lock = nodeLocks[dev.node_ip] || Promise.resolve();
   const p = lock.then(run, run);
   nodeLocks[dev.node_ip] = p.catch(() => {});

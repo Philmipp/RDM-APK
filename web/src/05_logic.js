@@ -122,7 +122,7 @@ function progAction(a, b) {
 
 // ====================================================================== Effekte
 function fixtureValues(fx, mode, level, color) {
-  const fp = Math.max(1, fx.footprint || 1); if (mode === "all") { const o = {}; for (let i = 1; i <= fp; i++) o[i] = level; return o; }
+  const fp = Math.max(1, fx.footprint || 1); if (mode === "all" || fx.all) { const o = {}; for (let i = 1; i <= fp; i++) o[i] = level; return o; }
   if (fx.fixed) { const o = {}; Object.entries(fx.fixed).forEach(([k, v]) => (o[+k] = v)); Object.entries(fx.preset || {}).forEach(([k, v]) => (o[+k] = +v)); return o; }
   const slots = fx.slots || {}, v = {};
   if (Object.keys(slots).length) { const [r, g, b] = color, k = (slots.intensity || []).length ? 1 : level / 255; (slots.intensity || []).forEach((o) => (v[o] = level));
@@ -209,20 +209,22 @@ function runCheck() {
         r.msg = `Nicht auf ${pu(f.universe)}.${f.address} – vermutlich falsch adressiert: ` + (nc ? `${nc} Lampe(n) dieses Typs stehen doppelt auf einer Adresse` : `${sug.length} Lampe(n) dieses Typs stehen nicht im Plan`) + ". Per Locate finden und hier zuordnen."; }
       res[f.id] = r; }
     else res[f.id] = { status: "unknown", msg: "Typ meldet sich nicht per RDM – per Sichtprüfung abhaken" }; });
-  const dead = {}; ["power", "line", "universe"].forEach((k) => { const g = {}; F.forEach((f) => { const v = f[k]; if (v === "" || v == null || res[f.id].status === "unknown") return; (g[v] ||= []).push(res[f.id].status === "missing"); });
+  // Stromkreise bewusst nicht auswerten – nur Datenlinie und Universum
+  const dead = {}; ["line", "universe"].forEach((k) => { const g = {}; F.forEach((f) => { const v = f[k]; if (v === "" || v == null || res[f.id].status === "unknown") return; (g[v] ||= []).push(res[f.id].status === "missing"); });
     dead[k] = new Set(Object.keys(g).filter((v) => g[v].length >= 2 && g[v].every(Boolean))); });
   const ctxt = { power: (v) => `Ganzer Stromkreis „${v}“ antwortet nicht – Strom/Sicherung prüfen`, line: (v) => `Ganze Datenlinie „${v}“ antwortet nicht – Datenkabel/Splitter prüfen`, universe: (v) => `Ganzes Universum (Plan ${pu(+v)}) antwortet nicht – Node-Port/Datenleitung prüfen` };
-  F.forEach((f) => { const r = res[f.id]; if (r.status !== "missing") return; for (const k of ["power", "line", "universe"]) if (f[k] !== "" && f[k] != null && dead[k].has(String(f[k]))) { r.cause = k; r.msg = ctxt[k](f[k]); delete r.suggest; break; } });
+  F.forEach((f) => { const r = res[f.id]; if (r.status !== "missing") return; for (const k of ["line", "universe"]) if (f[k] !== "" && f[k] != null && dead[k].has(String(f[k]))) { r.cause = k; r.msg = ctxt[k](f[k]); delete r.suggest; break; } });
   F.forEach((f) => { const r = res[f.id]; if (r.status !== "conflict") return; const lost = F.filter((o) => res[o.id].status === "missing" && !res[o.id].cause && o.universe === f.universe && sameFamily(o.model, f.model));
     r.devices = r.uids.map((u) => live[u]).filter(Boolean).map((d) => ({ uid: d.uid, address: d.info.start_address, model: d.model }));
     if (lost.length) { r.lost = lost.slice(0, 8).map((o) => ({ id: o.id, fid: o.fid, address: o.address })); r.msg += ` – eine davon ist vermutlich FID ${lost.slice(0, 3).map((o) => o.fid).join(", ")}`; } });
   F.forEach((f) => { const r = res[f.id]; if (f.check === "fail") { r.status = "fail"; r.msg = `Sichtprüfung: ${f.check_note || "Fehler"}` + (r.msg ? " · " + r.msg : ""); } else if (f.check === "ok" && r.status === "unknown") r.status = "visual_ok"; });
-  const rows = F.map((f) => ({ id: f.id, fid: f.fid, name: f.name, model: f.model, universe: f.universe, address: f.address, power: f.power, line: f.line, layer: f.layer, x: f.x, y: f.y, ...res[f.id] }));
+  const rows = F.map((f) => ({ id: f.id, fid: f.fid, name: f.name, model: f.model, universe: f.universe, address: f.address, footprint: f.footprint, mode: f.mode, check_note: f.check_note,
+    power: f.power, line: f.line, layer: f.layer, x: f.x, y: f.y, ...res[f.id] }));
   const diag = [];
-  [["power", "Stromkreis", "Strom/Sicherung/Verteiler prüfen"], ["universe", "Universum", "Datenleitung bzw. Node-Port prüfen"], ["line", "Datenlinie", "Datenkabel/Splitter dieser Linie prüfen"]].forEach(([k, label, hint]) => {
+  [["universe", "Universum", "Datenleitung bzw. Node-Port prüfen"], ["line", "Datenlinie", "Datenkabel/Splitter dieser Linie prüfen"]].forEach(([k, label, hint]) => {
     const g = {}; rows.forEach((r) => { if (r[k] !== "" && r[k] != null) (g[r[k]] ||= []).push(r); });
     Object.keys(g).sort((a, b) => String(a).localeCompare(String(b), "de", { numeric: true })).forEach((key) => { const l = g[key], rdm = l.filter((r) => !["unknown", "visual_ok"].includes(r.status));
-      let miss = rdm.filter((r) => r.status === "missing"); if (k !== "power") { const ex = miss.filter((r) => r.cause && r.cause !== k); if (ex.length) miss = miss.filter((r) => !ex.includes(r)); }
+      let miss = rdm.filter((r) => r.status === "missing"); { const ex = miss.filter((r) => r.cause && r.cause !== k); if (ex.length) miss = miss.filter((r) => !ex.includes(r)); }
       const e = { kind: k, label, key, total: l.length, ok: l.filter((r) => ["ok", "visual_ok"].includes(r.status)).length, rdm: rdm.length, missing: miss.length, ids: l.map((r) => r.id), missing_fids: miss.map((r) => r.fid), level: "ok", msg: "" };
       if (rdm.length >= 2 && miss.length === rdm.length) { e.level = "error"; e.msg = `Keine der ${rdm.length} RDM-Lampen antwortet – ${hint}`; }
       else if (miss.length) { e.level = "warn"; e.msg = `${miss.length} von ${rdm.length} antworten nicht`; }

@@ -139,10 +139,28 @@
       const page = await doc.getPage(p), vp = page.getViewport({ scale: 1 }), tc = await page.getTextContent();
       const items = tc.items.map((it) => ({ s: it.str, x: it.transform[4], y: vp.height - it.transform[5], h: Math.hypot(it.transform[2], it.transform[3]) || it.height || 5 }));
       const res = parse(items);
-      if (res.fixtures.length > bestN) { bestN = res.fixtures.length; all = res; all.page = p; }
+      if (res.fixtures.length > bestN) { bestN = res.fixtures.length; all = res; all.page = p; all.pageW = vp.width; all.pageH = vp.height; }
     }
+    if (all) all.doc = doc;
     return all;
   }
-  const api = { parse, toCsv, readPdf };
+  // Zeichnung des Plans als Bild (Ausschnitt um die Lampen) – liegt später unter den Punkten der Planansicht
+  async function renderBg(res, maxPx = 2600) {
+    if (!res || !res.doc || !res.fixtures.length) return null;
+    const page = await res.doc.getPage(res.page);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    res.fixtures.forEach((f) => { x0 = Math.min(x0, f.x); y0 = Math.min(y0, f.y); x1 = Math.max(x1, f.x); y1 = Math.max(y1, f.y); });
+    const mx = Math.max(60, (x1 - x0) * 0.12), my = Math.max(60, (y1 - y0) * 0.12);
+    x0 = Math.max(0, x0 - mx); y0 = Math.max(0, y0 - my); x1 = Math.min(res.pageW, x1 + mx); y1 = Math.min(res.pageH, y1 + my);
+    const w = x1 - x0, h = y1 - y0, scale = Math.min(maxPx / w, maxPx / h, 4);
+    const vp = page.getViewport({ scale, offsetX: -x0 * scale, offsetY: -y0 * scale });
+    const cv = document.createElement("canvas");
+    cv.width = Math.round(w * scale); cv.height = Math.round(h * scale);
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, cv.width, cv.height);
+    await page.render({ canvasContext: ctx, viewport: vp, background: "#ffffff" }).promise;
+    return { data: cv.toDataURL("image/jpeg", 0.78), x0, y0, w, h };
+  }
+  const api = { parse, toCsv, readPdf, renderBg, lib: loadPdfJs };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.PdfPlan = api;
 })(typeof window !== "undefined" ? window : globalThis);

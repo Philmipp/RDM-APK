@@ -1,5 +1,6 @@
-/* generiert aus web/src – nicht direkt bearbeiten */
+/* Engine aus web/src – generiert, nicht direkt bearbeiten */
 (() => {
+"use strict";
 "use strict";
 /* RDM-Tool – App-Engine. Ersetzt das Python-Backend des Pi-Tools:
    fetch("/api/...") und WebSocket werden hier im Browser beantwortet, Art-Net/RDM läuft über
@@ -481,11 +482,13 @@ const DEFAULT_SETTINGS = { broadcast: "auto", extra_broadcasts: [], fps: 30, rdm
 const SRC_UID = (() => { let u = STORE.get("src_uid"); if (!u) { u = "7FF0:" + [0, 0, 0, 0].map(() => hex2(Math.floor(Math.random() * 256))).join(""); STORE.set("src_uid", u); } return u; })();
 const st = {
   settings: { ...DEFAULT_SETTINGS, ...(STORE.get("settings") || {}) }, nodes: {}, devices: {}, output_on: false, blackout: false,
-  universes: {}, active: new Set(), effect: null, busy: "", log: [], nextId: 1, foreign: {}, seq: {},
+  universes: {}, active: new Set(), effect: null, busy: "", log: [], nextId: 1, foreign: {}, seq: {}, lastFg: 0,
   patch: { fixtures: [], model_presets: {}, model_slots: {}, model_profiles: {}, plan: {}, ...(STORE.get("patch") || {}) },
 };
 st.nextId = Math.max(0, ...st.patch.fixtures.map((f) => f.id || 0)) + 1;
-const savePatch = () => { PROG.cache.clear(); emit("patch", patchJson()); later("patch", () => STORE.set("patch", st.patch)); };
+const savePatch = () => { PROG.cache.clear(); emit("patch", patchJson()); later("patch", () => { STORE.set("patch", st.patch); projStore(); }); };
+// Live-Prüfen (Schleife in 09_live.js)
+const LIVE = { on: false, timer: null, lastFlush: 0, quietUntil: 0, fails: {}, di: 0, ai: 0 };
 const saveSettings = () => STORE.set("settings", st.settings);
 function norm(f) {
   const num = (v) => (v === "" || v == null || isNaN(+String(v).replace(",", ".")) ? null : +String(v).replace(",", "."));
@@ -509,7 +512,7 @@ function foreignJson() {
     conflict: st.active.has(f.universe) && st.output_on && now - f.last < 3000 })).sort((a, b) => a.universe - b.universe);
 }
 const statusJson = () => ({ output_on: st.output_on, blackout: st.blackout, active: [...st.active].sort((a, b) => a - b), busy: st.busy,
-  effect: st.effect ? st.effect.describe() : null, foreign: foreignJson(), src_uid: SRC_UID, net: netInfo() });
+  effect: st.effect ? st.effect.describe() : null, foreign: foreignJson(), src_uid: SRC_UID, net: netInfo(), live: LIVE.on });
 const devPublic = (d) => { const { details, ...r } = d; return r; };
 const devicesJson = () => Object.values(st.devices).map(devPublic).sort((a, b) => a.universe - b.universe || (a.info?.start_address || 999) - (b.info?.start_address || 999) || a.uid.localeCompare(b.uid));
 const patchJson = () => clone(st.patch);
@@ -586,7 +589,12 @@ function onTodData(ip, d) {
   found.forEach((us) => {
     const dv = st.devices[us];
     if (!dv) { st.devices[us] = newDevice(us, ip, t.pa); fetchQueue = fetchQueue.then(() => fetchBasic(us)).catch(() => {}); changed = true; }
-    else { if (dv.missing || dv.node_ip !== ip || dv.universe !== t.pa) changed = true; Object.assign(dv, { node_ip: ip, universe: t.pa, missing: false, last_seen: Date.now() / 1000 }); }
+    else {
+      const back = dv.missing && !dv.dead;
+      if (back || dv.node_ip !== ip || dv.universe !== t.pa) changed = true;
+      Object.assign(dv, { node_ip: ip, universe: t.pa, missing: !!dv.dead, last_seen: Date.now() / 1000 });
+      if (back) fetchQueue = fetchQueue.then(() => fetchBasic(us)).catch(() => {});
+    }
   });
   Object.values(st.devices).forEach((dv) => {
     if (dv.node_ip === ip && dv.universe === t.pa && !found.has(dv.uid) && !dv.missing) {
@@ -626,15 +634,16 @@ function onArtRdm(ip, d) {
   if (!p) for (const [k, v] of pending) if (k.startsWith(us + "|") && v.pid === m.pid) { p = v; break; }
   if (p) p.resolve(m);
 }
-async function transact(dev, cc, pid, pd, sub) {
+async function transact(dev, cc, pid, pd, sub, opt = {}) {
   const dest = uidBytes(dev.uid), src = uidBytes(SRC_UID);
-  for (let a = 0; a <= st.settings.rdm_retries; a++) {
+  const retries = opt.retries ?? st.settings.rdm_retries, timeout = opt.timeout ?? st.settings.rdm_timeout;
+  for (let a = 0; a <= retries; a++) {
     tnCounter = (tnCounter + 1) & 255;
     const tn = tnCounter, pkt = rdmBuild(dest, src, tn, cc, pid, pd, sub);
     const payload = st.settings.rdm_include_checksum ? pkt.subarray(1) : pkt.subarray(1, pkt.length - 2);
     const key = dev.uid + "|" + tn;
     const res = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), st.settings.rdm_timeout * 1000);
+      const timer = setTimeout(() => resolve(null), timeout * 1000);
       pending.set(key, { pid, resolve: (m) => { clearTimeout(timer); resolve(m); } });
       udpSend(dev.node_ip, buildArtRdm(dev.universe, payload));
     });
@@ -650,7 +659,7 @@ async function rdmRequest(uid, cc, pid, pd = new Uint8Array(0), opt = {}) {
   const run = async () => {
     let collected = new Uint8Array(0), rcc = cc, rpid = pid, rpd = pd;
     for (let i = 0; i < 40; i++) {
-      const r = await transact(dev, rcc, rpid, rpd, sub);
+      const r = await transact(dev, rcc, rpid, rpd, sub, opt);
       if (!r) { if (!opt.quiet) log("warn", `${verb} ${name}: keine Antwort (Timeout)`, uid); return { ok: false, error: "Timeout – keine Antwort" }; }
       if (r.resp === RESP.ACK) {
         if (r.pid !== pid && rpid === PID.QUEUED) { rcc = cc; rpid = pid; rpd = pd; continue; }
@@ -666,6 +675,7 @@ async function rdmRequest(uid, cc, pid, pd = new Uint8Array(0), opt = {}) {
     }
     return { ok: false, error: "Zu viele Teilantworten" };
   };
+  if (!opt.bg) st.lastFg = Date.now();
   const lock = nodeLocks[dev.node_ip] || Promise.resolve();
   const p = lock.then(run, run);
   nodeLocks[dev.node_ip] = p.catch(() => {});
@@ -891,7 +901,7 @@ function progAction(a, b) {
 
 // ====================================================================== Effekte
 function fixtureValues(fx, mode, level, color) {
-  const fp = Math.max(1, fx.footprint || 1); if (mode === "all") { const o = {}; for (let i = 1; i <= fp; i++) o[i] = level; return o; }
+  const fp = Math.max(1, fx.footprint || 1); if (mode === "all" || fx.all) { const o = {}; for (let i = 1; i <= fp; i++) o[i] = level; return o; }
   if (fx.fixed) { const o = {}; Object.entries(fx.fixed).forEach(([k, v]) => (o[+k] = v)); Object.entries(fx.preset || {}).forEach(([k, v]) => (o[+k] = +v)); return o; }
   const slots = fx.slots || {}, v = {};
   if (Object.keys(slots).length) { const [r, g, b] = color, k = (slots.intensity || []).length ? 1 : level / 255; (slots.intensity || []).forEach((o) => (v[o] = level));
@@ -978,20 +988,22 @@ function runCheck() {
         r.msg = `Nicht auf ${pu(f.universe)}.${f.address} – vermutlich falsch adressiert: ` + (nc ? `${nc} Lampe(n) dieses Typs stehen doppelt auf einer Adresse` : `${sug.length} Lampe(n) dieses Typs stehen nicht im Plan`) + ". Per Locate finden und hier zuordnen."; }
       res[f.id] = r; }
     else res[f.id] = { status: "unknown", msg: "Typ meldet sich nicht per RDM – per Sichtprüfung abhaken" }; });
-  const dead = {}; ["power", "line", "universe"].forEach((k) => { const g = {}; F.forEach((f) => { const v = f[k]; if (v === "" || v == null || res[f.id].status === "unknown") return; (g[v] ||= []).push(res[f.id].status === "missing"); });
+  // Stromkreise bewusst nicht auswerten – nur Datenlinie und Universum
+  const dead = {}; ["line", "universe"].forEach((k) => { const g = {}; F.forEach((f) => { const v = f[k]; if (v === "" || v == null || res[f.id].status === "unknown") return; (g[v] ||= []).push(res[f.id].status === "missing"); });
     dead[k] = new Set(Object.keys(g).filter((v) => g[v].length >= 2 && g[v].every(Boolean))); });
   const ctxt = { power: (v) => `Ganzer Stromkreis „${v}“ antwortet nicht – Strom/Sicherung prüfen`, line: (v) => `Ganze Datenlinie „${v}“ antwortet nicht – Datenkabel/Splitter prüfen`, universe: (v) => `Ganzes Universum (Plan ${pu(+v)}) antwortet nicht – Node-Port/Datenleitung prüfen` };
-  F.forEach((f) => { const r = res[f.id]; if (r.status !== "missing") return; for (const k of ["power", "line", "universe"]) if (f[k] !== "" && f[k] != null && dead[k].has(String(f[k]))) { r.cause = k; r.msg = ctxt[k](f[k]); delete r.suggest; break; } });
+  F.forEach((f) => { const r = res[f.id]; if (r.status !== "missing") return; for (const k of ["line", "universe"]) if (f[k] !== "" && f[k] != null && dead[k].has(String(f[k]))) { r.cause = k; r.msg = ctxt[k](f[k]); delete r.suggest; break; } });
   F.forEach((f) => { const r = res[f.id]; if (r.status !== "conflict") return; const lost = F.filter((o) => res[o.id].status === "missing" && !res[o.id].cause && o.universe === f.universe && sameFamily(o.model, f.model));
     r.devices = r.uids.map((u) => live[u]).filter(Boolean).map((d) => ({ uid: d.uid, address: d.info.start_address, model: d.model }));
     if (lost.length) { r.lost = lost.slice(0, 8).map((o) => ({ id: o.id, fid: o.fid, address: o.address })); r.msg += ` – eine davon ist vermutlich FID ${lost.slice(0, 3).map((o) => o.fid).join(", ")}`; } });
   F.forEach((f) => { const r = res[f.id]; if (f.check === "fail") { r.status = "fail"; r.msg = `Sichtprüfung: ${f.check_note || "Fehler"}` + (r.msg ? " · " + r.msg : ""); } else if (f.check === "ok" && r.status === "unknown") r.status = "visual_ok"; });
-  const rows = F.map((f) => ({ id: f.id, fid: f.fid, name: f.name, model: f.model, universe: f.universe, address: f.address, power: f.power, line: f.line, layer: f.layer, x: f.x, y: f.y, ...res[f.id] }));
+  const rows = F.map((f) => ({ id: f.id, fid: f.fid, name: f.name, model: f.model, universe: f.universe, address: f.address, footprint: f.footprint, mode: f.mode, check_note: f.check_note,
+    power: f.power, line: f.line, layer: f.layer, x: f.x, y: f.y, ...res[f.id] }));
   const diag = [];
-  [["power", "Stromkreis", "Strom/Sicherung/Verteiler prüfen"], ["universe", "Universum", "Datenleitung bzw. Node-Port prüfen"], ["line", "Datenlinie", "Datenkabel/Splitter dieser Linie prüfen"]].forEach(([k, label, hint]) => {
+  [["universe", "Universum", "Datenleitung bzw. Node-Port prüfen"], ["line", "Datenlinie", "Datenkabel/Splitter dieser Linie prüfen"]].forEach(([k, label, hint]) => {
     const g = {}; rows.forEach((r) => { if (r[k] !== "" && r[k] != null) (g[r[k]] ||= []).push(r); });
     Object.keys(g).sort((a, b) => String(a).localeCompare(String(b), "de", { numeric: true })).forEach((key) => { const l = g[key], rdm = l.filter((r) => !["unknown", "visual_ok"].includes(r.status));
-      let miss = rdm.filter((r) => r.status === "missing"); if (k !== "power") { const ex = miss.filter((r) => r.cause && r.cause !== k); if (ex.length) miss = miss.filter((r) => !ex.includes(r)); }
+      let miss = rdm.filter((r) => r.status === "missing"); { const ex = miss.filter((r) => r.cause && r.cause !== k); if (ex.length) miss = miss.filter((r) => !ex.includes(r)); }
       const e = { kind: k, label, key, total: l.length, ok: l.filter((r) => ["ok", "visual_ok"].includes(r.status)).length, rdm: rdm.length, missing: miss.length, ids: l.map((r) => r.id), missing_fids: miss.map((r) => r.fid), level: "ok", msg: "" };
       if (rdm.length >= 2 && miss.length === rdm.length) { e.level = "error"; e.msg = `Keine der ${rdm.length} RDM-Lampen antwortet – ${hint}`; }
       else if (miss.length) { e.level = "warn"; e.msg = `${miss.length} von ${rdm.length} antworten nicht`; }
@@ -1060,6 +1072,10 @@ async function assign(f, uid, b) {
   return [200, { ok: true, fixture: f, steps, warnings }];
 }
 async function program(b) {
+  if (b.id != null) {
+    const f = st.patch.fixtures.find((x) => x.id === +b.id);
+    return f ? assign(f, b.uid, b) : [404, { ok: false, error: "Lampe steht nicht im Plan" }];
+  }
   const fid = parseInt(b.fid, 10);
   if (isNaN(fid)) return [400, { ok: false, error: "Bitte eine Fixture-Nummer eingeben" }];
   const f = st.patch.fixtures.find((x) => x.fid === fid);
@@ -1360,11 +1376,6 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   saveText(`patch-${new Date().toLocaleDateString("de-DE").replace(/\./g, "-")}.csv`, exportCsv());
 }, true);
-window.__back = () => {
-  const sh = document.getElementById("sheet");
-  if (sh && !sh.classList.contains("hidden")) { if (typeof closeSheet === "function") closeSheet(); return true; }
-  return false;
-};
 
 // ---------------------------------------------------------------- Start
 (async () => {
@@ -1377,7 +1388,7 @@ window.__back = () => {
   log("info", `App gestartet${NET ? " – Version " + NET.version() : " (Browser-Modus)"}. Lampen-Bibliothek: ${libStats().count} Profile.`);
 })();
 
-// ---------------------------------------------------------------- Einfache Oberfläche: Typen, Modus für alle, Chaser nach FID/Strang/Liste
+// ---------------------------------------------------------------- Oberfläche: Typen, Modus für alle, Chaser, Pläne, Abbau
 const persCache = {}; // Modell -> Personalities (per RDM gelesen)
 const slotCache = {}; // Modell|Personality -> Slot-Rollen
 const liveDevs = () => Object.values(st.devices).filter((d) => !d.missing && d.info);
@@ -1417,6 +1428,11 @@ async function simpleTypes(refresh) {
   return { ok: true, types: out.sort((a, b) => b.count - a.count || a.model.localeCompare(b.model)), plan: st.patch.fixtures.length };
 }
 
+function persName(model, p) {
+  const m = (persCache[model] || []).find((x) => x.personality === p);
+  return m && m.footprint ? `${m.footprint}ch` : `Modus ${p}`;
+}
+
 async function simpleTypeMode(b) {
   const want = +b.personality, l = liveDevs().filter((d) => d.model === b.model && d.info.personality !== want);
   if (!l.length) return { ok: true, changed: 0, failed: [] };
@@ -1426,28 +1442,68 @@ async function simpleTypeMode(b) {
   try {
     for (const d of l) { const r = await setPers(d.uid, want); if (!r.ok) failed.push(d.label || d.uid); done++; busy(); }
   } finally { st.busy = ""; emit("status", statusJson()); }
-  log(failed.length ? "warn" : "info", `${b.model}: Modus ${want} an ${done - failed.length} von ${l.length} Lampen gesetzt` + (failed.length ? ` – Fehler bei ${failed.join(", ")}` : ""));
+  log(failed.length ? "warn" : "info", `${b.model}: ${persName(b.model, want)} an ${done - failed.length} von ${l.length} Lampen gesetzt` + (failed.length ? ` – Fehler bei ${failed.join(", ")}` : ""));
   emit("devices", devicesJson());
   return { ok: !failed.length, changed: done - failed.length, failed };
 }
 
+// Abbau: alle Lampen eines Typs auf eine Startadresse und einen Modus zurücksetzen
+async function simpleResetType(b) {
+  const l = liveDevs().filter((d) => d.model === b.model);
+  if (!l.length) return [400, { ok: false, error: "Keine Lampe dieses Typs gefunden" }];
+  const addr = Math.max(1, Math.min(512, +b.address || 1)), pers = +b.personality || null;
+  let done = 0; const failed = [];
+  const busy = () => { st.busy = `Abbau: ${done} von ${l.length} zurückgesetzt`; emit("status", statusJson()); };
+  busy();
+  try {
+    for (const d of l) {
+      let ok = true;
+      if (pers && d.info.personality !== pers) ok = (await setPers(d.uid, pers)).ok && ok;
+      if (d.info.start_address !== addr) ok = (await setAddress(d.uid, addr)).ok && ok;
+      if (b.clear_label !== false && d.label) await setLabel(d.uid, "");
+      if (d.identify) await identify(d.uid, false);
+      st.patch.fixtures.forEach((f) => { if (f.uid === d.uid) f.uid = null; });
+      if (!ok) failed.push(d.label || d.uid);
+      done++; busy();
+    }
+  } finally { st.busy = ""; emit("status", statusJson()); }
+  savePatch(); emit("devices", devicesJson());
+  log(failed.length ? "warn" : "info", `Abbau ${b.model}: ${done - failed.length} von ${l.length} Lampen auf Adresse ${addr}${pers ? ", " + persName(b.model, pers) : ""}` + (failed.length ? ` – Fehler bei ${failed.join(", ")}` : ""));
+  return { ok: !failed.length, done: done - failed.length, total: l.length, failed };
+}
+
+// Chaser: nach FID, nach Strang (RDM-Lampen + Plan-Lampen ohne RDM), nach Adressblöcken oder eine feste Liste
+function colorOf(b) { const c = String(b.color || "#ffffff").replace("#", ""); return [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) || 0); }
+async function prepare(list, color, lvl) {
+  for (const f of list) {
+    if (f.id == null) continue;
+    const src = PROG.get(f.id), fixed = src ? PROG.fixed(src, color, lvl) : null;
+    if (fixed) { f.fixed = fixed; continue; }
+    if (!f.slots) { const d = devForFixture(f); if (d) f.slots = await slotsForDev(d); }
+    if (!f.slots && !Object.keys(f.preset || {}).length && (f.footprint || 1) <= 4) f.all = true; // einfache Fluter: alle Kanäle voll
+  }
+}
 async function simpleWalk(b) {
-  const c = String(b.color || "#ffffff").replace("#", ""), color = [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) || 0), lvl = 255;
+  const color = colorOf(b), lvl = 255;
   let list = [];
   if (b.source === "line") {
-    const l = liveDevs().filter((d) => d.universe === +b.universe).sort((a, x) => a.info.start_address - x.info.start_address);
-    for (const d of l) list.push({ id: null, uid: d.uid, fid: fidOf(d.uid), name: d.label || d.model, model: d.model, universe: d.universe, address: d.info.start_address, footprint: d.info.footprint, preset: {}, slots: await slotsForDev(d) });
-    if (!list.length) return [400, { ok: false, error: "An diesem Port wurde keine RDM-Lampe gefunden" }];
+    const pa = +b.universe, l = liveDevs().filter((d) => d.universe === pa && (!b.node_ip || d.node_ip === b.node_ip));
+    for (const d of l) list.push({ id: null, uid: d.uid, fid: fidOf(d.uid), name: d.label || d.model, model: d.model, universe: d.universe, address: d.info.start_address, footprint: d.info.footprint, preset: {}, slots: await slotsForDev(d), rdm: true });
+    const taken = new Set(l.map((d) => d.info.start_address)), linked = new Set(l.map((d) => d.uid));
+    const extra = walkList({ universe: pa }).filter((f) => !(f.uid && linked.has(f.uid)) && !taken.has(f.address));
+    await prepare(extra, color, lvl);
+    list = list.concat(extra).sort((a, x) => a.address - x.address);
+    if (!list.length) return [400, { ok: false, error: "An diesem Port wurde keine Lampe gefunden" }];
+  } else if (b.source === "block") {
+    const pa = +b.universe, size = Math.max(1, Math.min(64, +b.size || 1)), from = Math.max(1, +b.from || 1), to = Math.min(512, +b.to || 512);
+    for (let a = from; a + size - 1 <= to && list.length < 512; a += size) list.push({ id: null, fid: null, name: `Adr. ${a}–${a + size - 1}`, universe: pa, address: a, footprint: size, preset: {}, all: true });
+    if (!list.length) return [400, { ok: false, error: "Bereich ist kleiner als ein Block" }];
   } else {
     const all = walkList({ order: "fid" });
     if (b.ids) { const pos = new Map(b.ids.map((id, i) => [+id, i])); list = all.filter((f) => pos.has(f.id)).sort((a, x) => pos.get(a.id) - pos.get(x.id)); }
     else list = walkList({ fid_from: b.fid_from, fid_to: b.fid_to, order: "fid" });
     if (!list.length) return [400, { ok: false, error: b.ids ? "Keine Lampen gewählt" : "Keine FIDs in diesem Bereich im Plan" }];
-    for (const f of list) {
-      const src = PROG.get(f.id), fixed = src ? PROG.fixed(src, color, lvl) : null;
-      if (fixed) { f.fixed = fixed; continue; }
-      if (!f.slots) { const d = devForFixture(f); if (d) f.slots = await slotsForDev(d); }
-    }
+    await prepare(list, color, lvl);
   }
   st.effect = new Walk(list, { interval: +b.interval || 0, all_on: !!b.all_on, color, level: lvl, title: b.title || "", style: "single" });
   st.output_on = true; st.blackout = false;
@@ -1455,27 +1511,178 @@ async function simpleWalk(b) {
   return { ok: true, count: list.length, status: statusJson() };
 }
 
+// ---------------------------------------------------------------- Pläne (Projekte) und Zeichnung als Hintergrund
+const PROJ = { list: STORE.get("projects") || [], cur: STORE.get("project_cur") || null };
+function projIndex() { STORE.set("projects", PROJ.list); STORE.set("project_cur", PROJ.cur); }
+function projStore() {
+  if (!PROJ.cur) return;
+  STORE.set("proj_" + PROJ.cur, st.patch);
+  const e = PROJ.list.find((p) => p.id === PROJ.cur);
+  if (e) { e.count = st.patch.fixtures.length; e.updated = Date.now(); projIndex(); }
+}
+function projNew(name) {
+  const id = "p" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+  name = String(name || "Plan").replace(/\.(csv|txt|mvr|pdf)$/i, "").slice(0, 60) || "Plan";
+  delete st.patch.plan.bg;
+  st.patch.plan.source = name;
+  PROJ.list.unshift({ id, name, count: st.patch.fixtures.length, created: Date.now(), updated: Date.now() });
+  PROJ.cur = id; projIndex(); savePatch(); STORE.set("proj_" + id, st.patch);
+  return id;
+}
+function projLoad(p) {
+  st.patch = { fixtures: [], model_presets: {}, model_slots: {}, model_profiles: {}, plan: {}, ...(p || {}) };
+  st.patch.fixtures = st.patch.fixtures.map(norm);
+  st.nextId = Math.max(0, ...st.patch.fixtures.map((f) => f.id || 0)) + 1;
+  PROG.cache.clear(); savePatch();
+}
+function projAPI(a, b) {
+  if (a === "projects") return { ok: true, cur: PROJ.cur, list: PROJ.list };
+  if (a === "project_open") {
+    const p = STORE.get("proj_" + b.id); if (!p) return [404, { ok: false, error: "Plan nicht gefunden" }];
+    projStore(); PROJ.cur = b.id; projIndex(); projLoad(p);
+    return { ok: true, count: st.patch.fixtures.length };
+  }
+  if (a === "project_close") { projStore(); PROJ.cur = null; projIndex(); projLoad({ model_slots: st.patch.model_slots, model_presets: st.patch.model_presets }); return { ok: true }; }
+  if (a === "project_rename") { const e = PROJ.list.find((p) => p.id === b.id); if (!e) return [404, { ok: false }]; e.name = String(b.name || "").trim().slice(0, 60) || e.name; if (b.id === PROJ.cur) { st.patch.plan.source = e.name; savePatch(); } projIndex(); return { ok: true }; }
+  if (a === "project_delete") {
+    PROJ.list = PROJ.list.filter((p) => p.id !== b.id); STORE.set("proj_" + b.id, null); STORE.set("bg_" + b.id, null);
+    if (PROJ.cur === b.id) { PROJ.cur = null; projLoad({ model_slots: st.patch.model_slots, model_presets: st.patch.model_presets }); }
+    projIndex(); return { ok: true };
+  }
+  if (a === "plan_bg") {
+    if (!PROJ.cur) return [400, { ok: false, error: "Kein Plan geladen" }];
+    if (b.data == null) return STORE.get("bg_" + PROJ.cur) || {};
+    if (!b.data) { STORE.set("bg_" + PROJ.cur, null); delete st.patch.plan.bg; savePatch(); return { ok: true }; }
+    const r = { x0: +b.x0 || 0, y0: +b.y0 || 0, w: +b.w, h: +b.h };
+    STORE.set("bg_" + PROJ.cur, { data: String(b.data), ...r });
+    st.patch.plan.bg = { ...r, v: Date.now() }; savePatch();
+    return { ok: true };
+  }
+  return null;
+}
+// alter Plan aus früheren Versionen -> als ersten Plan übernehmen
+if (!PROJ.list.length && st.patch.fixtures.length) {
+  const id = "p" + Date.now().toString(36), name = st.patch.plan.source || "Plan";
+  PROJ.list = [{ id, name, count: st.patch.fixtures.length, created: Date.now(), updated: Date.now() }]; PROJ.cur = id; projIndex(); STORE.set("proj_" + id, st.patch);
+}
+
+// ---------------------------------------------------------------- Router für die Oberfläche
 async function simpleAPI(a, b) {
   if (a === "types") return simpleTypes(!!b.refresh);
   if (a === "type_mode") return simpleTypeMode(b);
+  if (a === "reset_type") return simpleResetType(b);
   if (a === "walk") return simpleWalk(b);
+  if (a === "step") {
+    if (!(st.effect instanceof Walk)) return [400, { ok: false, error: "Kein Chaser aktiv" }];
+    const w = st.effect; w.index = (w.index + (+b.delta || 1) + w.list.length) % w.list.length; w.last = (performance.now() - w.t0) / 1000;
+    emit("status", statusJson()); return { ok: true, status: statusJson() };
+  }
   if (a === "stop") { st.effect = null; PROG.values = {}; PROG.highlight = false; PROG.single = null; PROG.test = null; emit("status", statusJson()); return { ok: true }; }
+  if (a === "live") { liveSet(b.on); return { ok: true, live: LIVE.on }; }
   if (a === "lines") {
-    const n = nodesJson().find((x) => !x.is_controller), ports = [];
-    if (n) Object.entries(n.ports).forEach(([i, pa]) => { if (pa >= 0) ports.push({ port: +i + 1, universe: pa, count: liveDevs().filter((d) => d.universe === pa).length }); });
-    return { ok: true, node: n ? n.short_name || n.ip : null, ports };
+    const nodes = Object.values(st.nodes).filter((n) => !n.is_controller).sort((x, y) => x.ip.localeCompare(y.ip, "de", { numeric: true })), out = [];
+    nodes.forEach((n) => Object.keys(n.ports).map(Number).sort((x, y) => x - y).forEach((i) => {
+      const pa = n.ports[i]; if (pa < 0) return;
+      out.push({ node: n.short_name || n.ip, ip: n.ip, port: i + 1, universe: pa, count: liveDevs().filter((d) => d.universe === pa && d.node_ip === n.ip).length,
+        plan: st.patch.fixtures.filter((f) => f.universe === pa).length });
+    }));
+    return { ok: true, nodes: nodes.length, ports: out };
   }
   if (a === "planview") {
     const c = runCheck(), byId = new Map(st.patch.fixtures.map((f) => [f.id, f])), off = (st.patch.plan && st.patch.plan.universe_offset) || 0;
     const out = [];
     c.fixtures.forEach((r) => { const f = byId.get(r.id); if (!f || f.x == null || f.y == null) return;
-      out.push({ id: r.id, fid: r.fid, model: r.model, x: f.x, y: f.y, u: f.universe - off, address: f.address, status: r.status, uid: r.uid || null, sel: b.model ? sameFamily(r.model, b.model) : false }); });
+      out.push({ id: r.id, fid: r.fid, name: f.name, model: r.model, x: f.x, y: f.y, u: f.universe - off, address: f.address, footprint: f.footprint, status: r.status, msg: r.msg || "",
+        uid: r.uid || null, sel: b.model ? sameFamily(r.model, b.model) : false }); });
     const sel = out.filter((f) => f.sel), good = (f) => f.status === "ok" || f.status === "visual_ok";
-    return { ok: true, fixtures: out, total: out.length, good: out.filter(good).length, sel_total: sel.length, sel_ok: sel.filter(good).length };
+    return { ok: true, cur: PROJ.cur, bg: st.patch.plan.bg || null, fixtures: out, total: out.length, good: out.filter(good).length, sel_total: sel.length, sel_ok: sel.filter(good).length };
   }
-  if (a === "plan_source") { st.patch.plan = { ...(st.patch.plan || {}), source: String(b.source || "").slice(0, 60) }; savePatch(); return { ok: true }; }
-  if (a === "plan_clear") { st.patch.fixtures = []; st.patch.plan = {}; savePatch(); return { ok: true }; }
-  return [404, { ok: false, error: "unbekannt" }];
+  if (a === "import") {
+    try { projStore(); const n = parseCsv(b.csv || "", b.universe_offset ?? -1, true); projNew(b.name || "Plan"); return { ok: true, count: n, project: PROJ.cur }; }
+    catch (e) { return [400, { ok: false, error: e.message }]; }
+  }
+  if (a === "import_mvr") {
+    projStore();
+    const r = await importMvr({ ...b, replace: true });
+    if (Array.isArray(r)) return r;
+    projNew(b.name || "MVR"); return { ...r, project: PROJ.cur };
+  }
+  if (a === "plan_source") { st.patch.plan = { ...(st.patch.plan || {}), source: String(b.source || "").slice(0, 60) }; const e = PROJ.list.find((p) => p.id === PROJ.cur); if (e) { e.name = st.patch.plan.source; projIndex(); } savePatch(); return { ok: true }; }
+  if (a === "plan_clear") return projAPI("project_close", b);
+  if (a === "log") return { ok: true, log: st.log.slice(-200) };
+  if (a === "settings") return { ok: true, settings: st.settings };
+  return projAPI(a, b) || [404, { ok: false, error: "unbekannt" }];
+}
+
+// ---------------------------------------------------------------- Live-Prüfen: Lampen laufend abfragen
+// Während der Prüf-Bildschirm offen ist: TOD der Nodes regelmäßig holen, fehlende Plan-Lampen ab und zu neu suchen
+// und bekannte Lampen anpingen. So wird eine Lampe grün, sobald ihr Kabel steckt – und rot, wenn sie verloren geht.
+function livePorts() {
+  const out = [];
+  Object.values(st.nodes).forEach((n) => { if (n.is_controller) return; new Set(Object.values(n.ports)).forEach((pa) => pa >= 0 && out.push([n.ip, pa])); });
+  return out;
+}
+function liveSet(on) {
+  on = !!on;
+  if (on === LIVE.on) return;
+  LIVE.on = on; clearTimeout(LIVE.timer);
+  if (on) {
+    livePorts().forEach(([ip, pa]) => udpSend(ip, buildTodControl(pa, 3))); // Nodes um Hintergrundsuche bitten (AtcIncOn)
+    LIVE.lastFlush = Date.now(); LIVE.timer = setTimeout(liveTick, 600);
+  }
+  log("info", on ? "Live-Prüfen an" : "Live-Prüfen aus");
+  emit("status", statusJson());
+}
+function missingUniverses() {
+  const c = runCheck(), out = new Set();
+  c.fixtures.forEach((r) => { if (r.status === "missing") out.add(r.universe); });
+  return out;
+}
+async function ping(d) {
+  const r = await rdmRequest(d.uid, CC.GET, PID.DEVICE_INFO, new Uint8Array(0), { quiet: true, bg: true, timeout: 0.6, retries: 0 });
+  if (Date.now() < LIVE.quietUntil || !st.devices[d.uid]) return; // während einer Suche nicht werten
+  if (r.ok) {
+    LIVE.fails[d.uid] = 0;
+    const info = decDeviceInfo(r.pd), old = d.info || {}, back = d.dead || d.missing;
+    d.dead = false; d.missing = false; d.last_seen = Date.now() / 1000; d.info = info;
+    if (back) log("info", `${d.label || d.model || d.uid} antwortet wieder`, d.uid);
+    if (old.personality !== info.personality) fetchBasic(d.uid);
+    else if (back || old.start_address !== info.start_address || old.footprint !== info.footprint) emit("device", devPublic(d));
+  } else if (!r.nack) {
+    const n = (LIVE.fails[d.uid] = (LIVE.fails[d.uid] || 0) + 1);
+    if (n >= 2 && !d.dead) { d.dead = true; d.missing = true; log("warn", `${d.label || d.model || d.uid} antwortet nicht mehr`, d.uid); emit("device", devPublic(d)); }
+  }
+}
+async function liveTick() {
+  if (!LIVE.on) return;
+  try {
+    const now = Date.now(), ports = livePorts();
+    if (!st.busy && ports.length) {
+      ports.forEach(([ip, pa]) => udpSend(ip, buildTodRequest(pa)));
+      // fehlen Plan-Lampen: alle 20 s eine volle Suche an diesen Universen (Lampen, die noch nie gefunden wurden)
+      if (now - LIVE.lastFlush > 20000) {
+        LIVE.lastFlush = now;
+        const miss = missingUniverses();
+        const todo = ports.filter(([, pa]) => miss.has(pa));
+        if (todo.length) {
+          LIVE.quietUntil = now + (st.settings.discovery_wait + 2) * 1000;
+          todo.forEach(([ip, pa]) => { delete todAcc[ip + "|" + pa]; udpSend(ip, buildTodControl(pa, 1)); });
+          setTimeout(() => todo.forEach(([ip, pa]) => udpSend(ip, buildTodRequest(pa))), st.settings.discovery_wait * 1000);
+        }
+      }
+      // anpingen: zuerst ein paar fehlende, dann bekannte – nie während einer Suche oder kurz nach einer Bedienung
+      if (Date.now() > LIVE.quietUntil && Date.now() - st.lastFg > 2500) {
+        const all = Object.values(st.devices).filter((d) => d.info);
+        const gone = all.filter((d) => d.dead || d.missing), here = all.filter((d) => !d.dead && !d.missing), t0 = Date.now();
+        for (let k = 0; k < Math.min(2, gone.length); k++) await ping(gone[LIVE.di++ % gone.length]);
+        for (let k = 0; k < Math.min(30, here.length); k++) {
+          if (!LIVE.on || st.busy || Date.now() - t0 > 1500 || Date.now() - st.lastFg < 2500) break;
+          await ping(here[LIVE.ai++ % here.length]);
+        }
+      }
+    }
+  } catch (e) { console.warn("Live", e); }
+  if (LIVE.on) LIVE.timer = setTimeout(liveTick, 2500);
 }
 
 })();

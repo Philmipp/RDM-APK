@@ -195,11 +195,6 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   saveText(`patch-${new Date().toLocaleDateString("de-DE").replace(/\./g, "-")}.csv`, exportCsv());
 }, true);
-window.__back = () => {
-  const sh = document.getElementById("sheet");
-  if (sh && !sh.classList.contains("hidden")) { if (typeof closeSheet === "function") closeSheet(); return true; }
-  return false;
-};
 
 // ---------------------------------------------------------------- Start
 (async () => {
