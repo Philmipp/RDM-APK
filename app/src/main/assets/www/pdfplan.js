@@ -155,6 +155,7 @@
     groups.forEach((g) => g.items.forEach((it) => { if (RX_INT.test(it.s)) intFreq[it.s] = (intFreq[it.s] || 0) + 1; }));
     let fixtures = groups.map((g) => {
       const ad = g.anchor.addr, f = { universe: ad.u, address: ad.a, fid: null, type: "", power: "", circuit: "", x: g.anchor.x, y: g.anchor.y };
+      const codes = new Set();
       const ints = [], texts = [], angles = [], circ = [];
       g.items.slice().sort((a, b) => a.i - b.i).forEach((it) => {
         const s = it.s;
@@ -163,8 +164,10 @@
         else if (RX_ANGLE.test(s)) angles.push(s.replace(/\s+/g, ""));
         else if (RX_INT.test(s)) ints.push(it);
         else if (isCircuit(it, g)) circ.push(s);
-        else texts.push(s);
+        else { texts.push(s); if (RX_CODE.test(s) && s.length <= 4) codes.add(it); }
       });
+      // Beschriftungen merken (für die Lage des Symbols); in: kurzes Typ-Kürzel wie Q8/P6, das im Symbol steht
+      f.lab = [g.anchor].concat(g.fid ? [g.fid] : [], g.items).map((it) => ({ s: it.s, x: it.x, y: it.y, h: it.h, w: it.w || 0, ux: it.ux ?? 1, uy: it.uy ?? 0, in: codes.has(it) }));
       // FID: die Zahl, die im Plan am seltensten vorkommt (Stromkreis-Nummern wiederholen sich), sonst die nächste an der Adresse
       if (g.fid) { f.fid = +g.fid.s; ints.forEach((it) => circ.push(it.s)); }
       else if (ints.length) { ints.sort((a, b) => intFreq[a.s] - intFreq[b.s] || dist(a, g.anchor) - dist(b, g.anchor)); f.fid = +ints[0].s; ints.slice(1).forEach((it) => circ.push(it.s)); }
@@ -224,6 +227,104 @@
     Object.values(types).forEach((t) => { const l = fixtures.filter((f) => f.model === t.model); t.footprint = modeGap(l); l.forEach((f) => (f.footprint = t.footprint)); });
     fixtures.forEach((f) => { delete f.key; delete f.gap; });
     return { fixtures, legend: legend.map((l) => ({ name: l.name, raw: l.raw, count: l.count })), types: Object.values(types) };
+  }
+
+  // ---- Wo sitzt das Symbol einer Lampe? Die Adresse steht daneben – der Punkt im Plan soll aber auf dem Symbol liegen.
+  // 1. Kleine Schrift (Typ-Kürzel, Watt, Abstrahlwinkel) steht im Symbol selbst: deren Mitte nehmen.
+  // 2. Sonst die Zeichnung auswerten: Lampen gleichen Typs mit gleicher Beschriftungs-Anordnung haben ihr Symbol
+  //    an derselben Stelle relativ zur Adresse – dort häufen sich die Linien, alles andere (Traversen, Nachbarn) nicht.
+  // 3. Sonst die Mitte der Beschriftungen.
+  const SMALL = 0.72;
+  const textMid = (l) => [l.x + l.ux * l.w / 2 + l.uy * l.h * 0.35, l.y + l.uy * l.w / 2 - l.ux * l.h * 0.35];
+  function symbolCenters(fixtures, paths) {
+    const stat = { text: 0, drawing: 0, labels: 0 };
+    const rest = [];
+    fixtures.forEach((f) => {
+      const a = f.lab && f.lab[0]; if (!a) return;
+      const sm = f.lab.filter((l) => (l.h < a.h * SMALL || l.in) && dist(l, a) < a.h * 14);
+      if (sm.length) { const m = sm.map(textMid); f.sx = m.reduce((p, c) => p + c[0], 0) / m.length; f.sy = m.reduce((p, c) => p + c[1], 0) / m.length; f.sym = "text"; stat.text++; }
+      else rest.push(f);
+    });
+    if (rest.length && paths && paths.length) {
+      const G = 24, grid = new Map();
+      for (let i = 0; i < paths.length; i += 5) { const k = Math.floor((paths[i] + paths[i + 2]) / 2 / G) * 100000 + Math.floor((paths[i + 1] + paths[i + 3]) / 2 / G); const l = grid.get(k); if (l) l.push(i); else grid.set(k, [i]); }
+      const groups = {};
+      rest.forEach((f) => {
+        const a = f.lab[0], h = a.h, ux = a.ux, uy = a.uy, vx = -a.uy, vy = a.ux, R = 10 * h, big = f.lab.filter((l) => l.h >= a.h * SMALL);
+        const rel = (x, y) => [((x - a.x) * ux + (y - a.y) * uy) / h, ((x - a.x) * vx + (y - a.y) * vy) / h];
+        const mids = big.map(textMid), sig = big.slice(1).map((l) => { const r = rel(l.x, l.y); return Math.round(r[0] / 1.5) + ":" + Math.round(r[1] / 1.5); }).sort().join(" ");
+        const ink = new Map();
+        for (let gx = Math.floor((a.x - R) / G); gx <= Math.floor((a.x + R) / G); gx++) for (let gy = Math.floor((a.y - R) / G); gy <= Math.floor((a.y + R) / G); gy++) {
+          for (const i of grid.get(gx * 100000 + gy) || []) {
+            const p = [paths[i], paths[i + 1], paths[i + 2], paths[i + 3], paths[i + 4]], w = p[2] - p[0], hh = p[3] - p[1], cx = (p[0] + p[2]) / 2, cy = (p[1] + p[3]) / 2;
+            if (Math.max(w, hh) > 8 * h || Math.hypot(cx - a.x, cy - a.y) > R) continue;
+            // Rahmen um eine Beschriftung zählt nicht
+            if (big.some((l, k) => { const m = mids[k]; return m[0] >= p[0] && m[0] <= p[2] && m[1] >= p[1] && m[1] <= p[3] && w * hh < Math.max(l.w, l.h) * l.h * 6; })) continue;
+            const r = rel(cx, cy), key = Math.round(r[0] * 2) * 1000 + Math.round(r[1] * 2);
+            ink.set(key, Math.min(160, (ink.get(key) || 0) + p[4]));
+          }
+        }
+        const lc = mids.reduce((p, c) => [p[0] + c[0] / mids.length, p[1] + c[1] / mids.length], [0, 0]);
+        f._ink = ink; f._lc = rel(lc[0], lc[1]);
+        (groups[f.model + "|" + sig] ||= []).push(f);
+      });
+      Object.values(groups).forEach((g) => {
+        if (g.length < 3) return;
+        const votes = new Map();
+        g.forEach((f) => f._ink.forEach((v, k) => votes.set(k, (votes.get(k) || 0) + Math.min(v, 120))));
+        const at = (i, j) => votes.get(i * 1000 + j) || 0, sm = new Map();
+        votes.forEach((_, k) => { const i = Math.round(k / 1000), j = k - i * 1000; let s2 = 0; for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) s2 += at(i + di, j + dj); sm.set(k, s2); });
+        let max = 0; sm.forEach((v) => { if (v > max) max = v; });
+        if (max < g.length * 12) return;                                 // zu wenig Gemeinsames: kein Symbol gefunden
+        const lc = [0, 1].map((d) => g.map((f) => f._lc[d]).sort((x, y) => x - y)[g.length >> 1]);
+        // die stärkste Häufung – nah an den eigenen Beschriftungen zählt mehr (sonst gewinnt das Symbol des Nachbarn)
+        let best = null, bs = 0;
+        sm.forEach((v, k) => { const i = Math.round(k / 1000), j = k - i * 1000, d = Math.hypot(i / 2 - lc[0], j / 2 - lc[1]), sc = v / (1 + (d / 2.5) ** 2); if (sc > bs) { bs = sc; best = [i, j, v]; } });
+        if (best[2] < g.length * 12) return;
+        let sw = 0, su = 0, sv = 0;
+        for (let di = -5; di <= 5; di++) for (let dj = -5; dj <= 5; dj++) { const v = sm.get((best[0] + di) * 1000 + best[1] + dj) || 0; if (v >= best[2] * 0.35) { sw += v; su += v * (best[0] + di) / 2; sv += v * (best[1] + dj) / 2; } }
+        const du = su / sw, dv = sv / sw;
+        g.forEach((f) => { const a = f.lab[0], h = a.h; f.sx = a.x + (du * a.ux - dv * a.uy) * h; f.sy = a.y + (du * a.uy + dv * a.ux) * h; f.sym = "drawing"; stat.drawing++; });
+      });
+    }
+    rest.forEach((f) => {
+      if (!f.sym) { const m = f.lab.filter((l) => l.h >= f.lab[0].h * SMALL).map(textMid); f.sx = m.reduce((p, c) => p + c[0], 0) / m.length; f.sy = m.reduce((p, c) => p + c[1], 0) / m.length; f.sym = "labels"; stat.labels++; }
+      delete f._ink; delete f._lc;
+    });
+    return stat;
+  }
+
+  // Alle gezeichneten Linienzüge der Seite: je Pfad Rahmen (x0, y0, x1, y1) und Zahl der Teilstücke, als flaches Feld
+  async function pagePaths(page, lib, pageH) {
+    const ol = await page.getOperatorList(), O = lib.OPS, F = ol.fnArray, A = ol.argsArray;
+    if (F.length > 3e6) return null;                                       // riesige Zeichnung: lieber ohne
+    const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+    let ctm = [1, 0, 0, 1, 0, 0], white = false, out = new Float32Array(50000), n = 0; const st = [];
+    const FILL = new Set([O.fill, O.eoFill, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]);
+    for (let i = 0; i < F.length; i++) {
+      const f = F[i], a = A[i];
+      if (f === O.save) st.push([ctm, white]); else if (f === O.restore) { const t = st.pop(); if (t) { ctm = t[0]; white = t[1]; } } else if (f === O.transform) ctm = mul(ctm, a);
+      else if (f === O.paintFormXObjectBegin) { st.push([ctm, white]); if (a && a[0]) ctm = mul(ctm, a[0]); } else if (f === O.paintFormXObjectEnd) { const t = st.pop(); if (t) { ctm = t[0]; white = t[1]; } }
+      else if (f === O.setFillRGBColor) white = typeof a[0] === "string" ? /^#f[0-9a-f]f[0-9a-f]f[0-9a-f]$/i.test(a[0]) : a[0] >= 240 && a[1] >= 240 && a[2] >= 240;
+      else if (f === O.setFillGray) white = a[0] >= 0.94;
+      else if (f === O.constructPath) {
+        let nf = F[i + 1]; if (nf === O.clip || nf === O.eoClip) nf = F[i + 2];
+        if (nf === O.endPath) continue;                                    // nur Beschnitt, nichts gezeichnet
+        const solid = FILL.has(nf) && !white;
+        const ops = a[0], co = a[1]; let k = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        const pt = (x, y) => { const X = ctm[0] * x + ctm[2] * y + ctm[4], Y = pageH - (ctm[1] * x + ctm[3] * y + ctm[5]); if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; };
+        for (const op of ops) {
+          if (op === O.rectangle) { const x = co[k], y = co[k + 1], w = co[k + 2], h = co[k + 3]; k += 4; pt(x, y); pt(x + w, y); pt(x, y + h); pt(x + w, y + h); }
+          else if (op === O.moveTo || op === O.lineTo) { pt(co[k], co[k + 1]); k += 2; }
+          else if (op === O.curveTo) { pt(co[k], co[k + 1]); pt(co[k + 2], co[k + 3]); pt(co[k + 4], co[k + 5]); k += 6; }
+          else if (op === O.curveTo2 || op === O.curveTo3) { pt(co[k], co[k + 1]); pt(co[k + 2], co[k + 3]); k += 4; }
+        }
+        if (!(x1 >= x0)) continue;
+        if (n + 5 > out.length) { const o2 = new Float32Array(out.length * 2); o2.set(out); out = o2; }
+        out[n++] = x0; out[n++] = y0; out[n++] = x1; out[n++] = y1; out[n++] = Math.min(ops.length, 40) * (solid ? 3 : 1);
+      }
+    }
+    return out.subarray(0, n);
   }
 
   // ---- Plankopf: Papierformat und Maßstab; Gegenprobe über Traversenlängen und Maßketten in der Zeichnung
@@ -313,6 +414,14 @@
       if (res.fixtures.length > bestN) { bestN = res.fixtures.length; all = res; all.page = p; all.pageW = vp.width; all.pageH = vp.height; all.info = planInfo(items, vp.width, vp.height); }
     }
     if (all) { all.doc = doc; all.bytes = keep; }
+    // Punkte auf die Symbole setzen (statt auf die Adress-Beschriftung)
+    if (all && all.fixtures.length) {
+      let paths = null;
+      const need = all.fixtures.some((f) => { const a = f.lab && f.lab[0]; return a && !f.lab.some((l) => l.h < a.h * SMALL || l.in); });
+      if (need) { try { paths = await pagePaths(await doc.getPage(all.page), lib, all.pageH); } catch (e) { paths = null; } }
+      all.symbols = symbolCenters(all.fixtures, paths);
+      all.fixtures.forEach((f) => { if (f.sx != null) { f.x = f.sx; f.y = f.sy; } });
+    }
     return all;
   }
   // Zeichnung des Plans als Bild (Ausschnitt um die Lampen) – liegt später unter den Punkten der Planansicht
@@ -348,6 +457,6 @@
     const task = page.render({ canvasContext: ctx, viewport: vp, background: "#ffffff" });
     return { promise: task.promise.then(() => cv), cancel: () => { try { task.cancel(); } catch (e) { /* schon fertig */ } } };
   }
-  const api = { parse, planInfo, toCsv, readPdf, renderBg, openPdf, renderRegion, lib: loadPdfJs, MM_PT };
+  const api = { parse, planInfo, symbolCenters, pagePaths, toCsv, readPdf, renderBg, openPdf, renderRegion, lib: loadPdfJs, MM_PT };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.PdfPlan = api;
 })(typeof window !== "undefined" ? window : globalThis);
