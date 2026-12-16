@@ -4,116 +4,226 @@
   const RX_ADDR = /^(\d{1,3})\s*[\/.]\s*(\d{1,3})$/;
   const RX_INT = /^\d{1,4}$/;
   const RX_POWER = /^(out?put|ouput|outp|ausgang)\s*[-_ ]?\s*(\d{1,2})$/i;
-  const RX_CIRC = /^[A-Z]{1,2}\d{1,2}$/;
-  const RX_ANGLE = /^\d{1,3}\s*°$/;
-  const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
-  const GENERIC = new Set(["led", "fluter", "flood", "par", "wash", "spot", "beam", "moving", "head", "movinghead", "profil", "profile", "scheinwerfer", "strahler", "lampe", "fixture", "light", "bar", "leiste", "rgbw", "rgb", "cw", "ww", "me"]);
+  const RX_POWERWORD = /^(out?put|ouput|outp|ausgang)$/i;
+  const RX_CODE = /^([A-Za-z]{1,3})[ -]?(\d{1,3})([.\-]\d{1,2})?$/;      // Q8, KL6, F1, F10-1, F1.1, LX31
+  const RX_AMP = /^\d{1,2}\s?A$/;                                          // Stromkreis „3A“
+  const RX_ANGLE = /^\d{1,3}\s*°?\s*(-\s*\d{1,3}\s*)?°$/;                  // 36°, 25°-50°
+  // Beschriftungen, die nie zu einer Lampe gehören: Traversen, Maße, Lasten, Stromanschlüsse
+  const RX_NOISE = [/^(FD|HD|XD|SD|GP)\s?\d{2}\b/i, /^\d+([.,]\d+)?\s?(m|cm|mm|kg|t|kN)$/i, /\bkN$/, /^\d+\s?kg\b/i,
+    /^(Doppelrohr|Alu|Alurohr|Stahl|Fixed|Feststrom|Kabelpick|Cable|PE Erdung|Invalid Truss|HOF )/i, /^#\d+$/, /^D\s?8\s?\+/, /^C\s?E\s?E\s?\d\s?\d\s?A$/i,
+    /^-\s*\d+x\s/i, /^für Kunde$/i, /^Ma(ß|ss)stab/i];
+  const CIRC_PREFIX = new Set(["F", "LX", "DIM", "SK", "CH"]);
+  const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9äöüß]/g, "");
+  const GENERIC = new Set(["led", "fluter", "flood", "par", "wash", "spot", "beam", "moving", "head", "movinghead", "movinglight", "profil", "profile", "profiler", "stufe", "stufenlinse", "linse",
+    "scheinwerfer", "strahler", "lampe", "fixture", "light", "instr", "bar", "leiste", "rgbw", "rgb", "cw", "ww", "me", "zoom"]);
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
   function addrOf(s) {
     const m = RX_ADDR.exec(s.trim()); if (!m) return null;
     const u = +m[1], a = +m[2];
     return u >= 1 && u <= 999 && a >= 1 && a <= 512 ? { u, a } : null;
   }
+  const isNoise = (s) => RX_NOISE.some((r) => r.test(s));
+  // Wörter eines Textes zum Vergleichen: einzeln und je zwei zusammengezogen („Titan Tube“ ↔ „TitanTube“, „Q-8“ ↔ „Q8“)
+  function tokensOf(txt, forLegend) {
+    const raw = String(txt).toLowerCase().split(/[^a-z0-9äöüß]+/).filter(Boolean), out = new Set();
+    raw.forEach((t, i) => {
+      out.add(t);
+      if (i + 1 < raw.length) out.add(t + raw[i + 1]);
+      const m = /^(\d{1,3})deg$/.exec(t); if (m) out.add(m[1]);
+    });
+    if (!forLegend) GENERIC.forEach((g) => out.delete(g));
+    return out;
+  }
 
-  // Legende: Zeilen „Bezeichnung … Anzahl“
-  function findLegend(items) {
-    const out = [];
-    const words = items.filter((it) => /[a-z]/i.test(it.s) && it.s.trim().split(/\s+/).length >= 2);
-    words.forEach((w) => {
-      const cnt = items.filter((it) => it !== w && RX_INT.test(it.s.trim()) && Math.abs(it.y - w.y) < w.h * 0.6 && it.x > w.x && it.x - w.x < 400);
-      if (!cnt.length) return;
-      cnt.sort((a, b) => a.x - b.x);
-      let name = w.s.trim().replace(/\s+\d{1,3}(\/\d{1,3})?\s*°.*$/, "").replace(/\s+/g, " ");
-      let toks = name.split(" ");
-      while (toks.length > 1 && (/^\d$/.test(toks[toks.length - 1]) || /^[A-Z][a-z]?$/.test(toks[toks.length - 1]) && toks[toks.length - 1].length <= 2 && toks[toks.length - 1] !== toks[toks.length - 1].toUpperCase())) toks.pop();
-      while (toks.length > 1 && GENERIC.has(norm(toks[0]))) toks.shift();
-      name = toks.join(" ");
-      if (name.length >= 3) out.push({ name, raw: w.s, count: +cnt[cnt.length - 1].s.trim(), key: norm(w.s) });
+  // Legende: Spalten aus linksbündigen Zeilen abseits der Lampen; umbrochene Zeilen gehören zusammen, Anzahl rechts daneben (wenn vorhanden)
+  function findLegend(items, anchors) {
+    const far = (it) => !anchors.some((a) => dist(a, it) < a.h * 12);
+    const cand = items.filter((it) => !it.noise && !it.addr && /[a-zäöü]{2}/i.test(it.s) && it.s.length <= 60 && it.s.split(/\s+/).length <= 9 && far(it));
+    cand.sort((a, b) => a.x - b.x || a.y - b.y);
+    const cols = [];
+    cand.forEach((it) => { const c = cols.find((c) => Math.abs(c.x - it.x) < 1.5 && Math.abs(c.h - it.h) < c.h * 0.06); if (c) c.items.push(it); else cols.push({ x: it.x, h: it.h, items: [it] }); });
+    const out = [], seen = new Set();
+    cols.forEach((c) => {
+      c.items.sort((a, b) => a.y - b.y);
+      const rows = [];
+      c.items.forEach((it) => { const last = rows[rows.length - 1]; const dy = last ? it.y - last.y1 : 99; if (last && dy > c.h * 0.5 && dy <= c.h * 1.45 && !last.count) { last.s += " " + it.s; last.y1 = it.y; } else rows.push({ s: it.s, x: it.x, y: it.y, y1: it.y, h: it.h, w: it.w || 0, count: null }); if (rows[rows.length - 1].count == null) { const r = rows[rows.length - 1];
+        const cnt = items.filter((n) => RX_INT.test(n.s) && Math.abs(n.y - it.y) < it.h * 0.6 && n.x > it.x + Math.max(it.w || 0, it.h) && n.x - it.x < it.h * 70 && Math.abs(n.h - it.h) < it.h * 0.2).sort((a, b) => a.x - b.x)[0];
+        if (cnt) r.count = +cnt.s; } });
+      if (rows.length < 2) return;
+      rows.forEach((r) => {
+        let name = r.s.replace(/\s+\d{1,3}(\s*[\/-]\s*\d{1,3})?\s*°.*$/, "").replace(/\s+/g, " ").trim();
+        const toks = name.split(" ");
+        while (toks.length > 1 && GENERIC.has(norm(toks[0]))) toks.shift();
+        name = toks.join(" ");
+        const key = norm(r.s) + "|" + (r.count ?? "");
+        if (name.length < 3 || seen.has(key)) return;
+        seen.add(key);
+        out.push({ name, raw: r.s, count: r.count, tokens: tokensOf(r.s, true) });
+      });
     });
     return out;
   }
 
+  // Verkleinerte Kopie des Plans (z. B. im Legendenfeld) entfernen: gleiche Adressen, viel kleinere Schrift
+  function dropThumbnails(items) {
+    const anchors = items.filter((it) => it.addr).sort((a, b) => a.h - b.h);
+    if (anchors.length < 6) return items;
+    const cl = [];
+    anchors.forEach((a) => { const c = cl[cl.length - 1]; if (c && a.h <= c.h0 * 1.4) c.list.push(a); else cl.push({ h0: a.h, list: [a] }); });
+    let drop = new Set();
+    cl.forEach((S, si) => {
+      const big = cl.slice(si + 1).filter((L) => L.h0 >= S.list[S.list.length - 1].h * 1.6);
+      const keys = new Set(); big.forEach((L) => L.list.forEach((a) => keys.add(a.addr.u + "/" + a.addr.a)));
+      const hit = S.list.filter((a) => keys.has(a.addr.u + "/" + a.addr.a)).length;
+      if (S.list.length >= 5 && hit >= S.list.length * 0.7) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        S.list.forEach((a) => { x0 = Math.min(x0, a.x); y0 = Math.min(y0, a.y); x1 = Math.max(x1, a.x); y1 = Math.max(y1, a.y); });
+        const px = (x1 - x0) * 0.06 + 5, py = (y1 - y0) * 0.06 + 5, hm = S.list[S.list.length - 1].h * 1.5;
+        items.forEach((it) => { if (it.h <= hm && it.x >= x0 - px && it.x <= x1 + px && it.y >= y0 - py && it.y <= y1 + py) drop.add(it); });
+      } else if (S.list.length < 3 && anchors.length >= 10) S.list.forEach((a) => (a.addr = null));   // einzelne „1/125“ = Maßstab o. Ä.
+    });
+    return drop.size ? items.filter((it) => !drop.has(it)) : items;
+  }
+
   function parse(items) {
-    items = items.map((it, i) => ({ ...it, s: String(it.s), i })).filter((it) => it.s.trim());
-    const anchors = items.filter((it) => addrOf(it.s));
-    if (!anchors.length) return { fixtures: [], error: "Keine DMX-Adressen (z. B. 1/121) im PDF gefunden" };
-    const legend = findLegend(items);
-    // Größenmaß: typischer Abstand zwischen Adressen -> Suchradius
-    const hs = anchors.map((a) => a.h).sort((a, b) => a - b), h = hs[Math.floor(hs.length / 2)] || 5;
-    const D = h * 12;
-    const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-    // Reihenfolge im PDF: Beschriftungen einer Lampe stehen zusammen. Zwischen zwei Adressen den besten Schnitt suchen.
-    const idx = anchors.map((a) => items.indexOf(a));
-    const groups = anchors.map((a) => ({ anchor: a, items: [] }));
-    for (let k = 0; k <= idx.length; k++) {
-      const lo = k === 0 ? 0 : idx[k - 1] + 1, hi = k === idx.length ? items.length : idx[k];
-      const seg = items.slice(lo, hi), prev = k > 0 ? anchors[k - 1] : null, next = k < anchors.length ? anchors[k] : null;
-      let best = 0, bestCost = Infinity;
-      for (let s = 0; s <= seg.length; s++) {
-        let c = 0;
-        for (let j = 0; j < seg.length; j++) {
-          const t = j < s ? prev : next;
-          const dd = t ? dist(seg[j], t) : Infinity;
-          c += Math.min(dd, D);
+    items = items.map((it) => ({ ...it, s: String(it.s).replace(/\s+/g, " ").trim() })).filter((it) => it.s);
+    items.forEach((it) => { it.addr = addrOf(it.s); it.noise = !it.addr && isNoise(it.s); });
+    items = dropThumbnails(items);
+    items.forEach((it, i) => (it.i = i));
+    const anchors = items.filter((it) => it.addr);
+    if (!anchors.length) return { fixtures: [], types: [], error: "Im PDF stehen keine DMX-Adressen (z. B. 1/121) – ohne Adressen lässt sich kein Plan daraus machen" };
+    // Reihenfolge im PDF: Die Beschriftungen einer Lampe stehen zusammen. Zwischen zwei Adressen den besten Schnitt suchen;
+    // Traversen-/Maßtexte dazwischen sind eine Grenze, Wiederholungen desselben Textes (Symbol-Inneres) zählen nicht.
+    const groups = anchors.map((a) => ({ anchor: a, items: [], fid: null }));
+    // Steht die FID im PDF fast immer direkt vor oder direkt hinter der Adresse, gilt das für alle Lampen (auch wo der Abstand täuscht)
+    const fidAt = (a, d) => { const n = items[a.i + d]; return n && RX_INT.test(n.s) && Math.abs(n.h - a.h) < a.h * 0.15 && dist(n, a) < a.h * 12 ? n : null; };
+    const nB = anchors.filter((a) => fidAt(a, -1)).length, nA = anchors.filter((a) => fidAt(a, 1)).length;
+    const side = nA >= anchors.length * 0.8 && nA > nB * 1.5 ? 1 : nB >= anchors.length * 0.8 && nB > nA * 1.5 ? -1 : 0;
+    if (side) groups.forEach((g) => { const n = fidAt(g.anchor, side); if (n) { g.fid = n; n.pinned = true; } });
+    const take = (g, it) => { if (g && !it.noise && !it.pinned && dist(it, g.anchor) < g.anchor.h * 12 && g.items.length < 14) g.items.push(it); };
+    // 1. Durchgang: je Lücke zwischen zwei Adressen den Schnitt nach Abstand suchen. Liegt er fast überall am selben Ende
+    // (alle Texte gehören zur folgenden bzw. zur vorigen Adresse), gilt das im 2. Durchgang für alle – auch wo Labels dicht stehen.
+    const segs = [];
+    for (let k = 0; k <= anchors.length; k++) {
+      const lo = k === 0 ? 0 : anchors[k - 1].i + 1, hi = k === anchors.length ? items.length : anchors[k].i;
+      const seg = items.slice(lo, hi).filter((it) => !it.pinned), prev = k > 0 ? groups[k - 1] : null, next = k < anchors.length ? groups[k] : null;
+      const rep = {}; seg.forEach((it) => { if (/[a-z]/i.test(it.s)) rep[it.s] = (rep[it.s] || 0) + 1; });
+      seg.forEach((it) => { if (rep[it.s] >= 4) it.noise = true; });
+      let fn = -1, ln = -1; seg.forEach((it, j) => { if (it.noise) { if (fn < 0) fn = j; ln = j; } });
+      const o = { seg, prev, next, fn, ln, best: 0 };
+      if (fn < 0) {
+        let bestCost = Infinity;
+        for (let s = 0; s <= seg.length; s++) {
+          let c = 0;
+          for (let j = 0; j < seg.length; j++) { const t = j < s ? prev : next; c += t ? Math.min(dist(seg[j], t.anchor), t.anchor.h * 12) : 1e6; }
+          if (c < bestCost - 1e-9) { bestCost = c; o.best = s; }
         }
-        if (c < bestCost - 1e-9) { bestCost = c; best = s; }
       }
-      seg.forEach((it, j) => { const t = j < best ? k - 1 : k; const g = groups[t]; if (g && dist(it, g.anchor) < D) g.items.push(it); });
+      segs.push(o);
     }
-    const legendFor = (txt) => {
-      const n = norm(txt); if (!n || !legend.length) return null;
-      const toks = txt.split(/[\s/]+/).map(norm).filter((t) => t && !GENERIC.has(t));
-      let best = null, score = 0;
-      legend.forEach((l) => {
-        let sc = 0;
-        if (l.key.includes(n)) sc += 10;
-        toks.forEach((t) => { if (t.length >= 2 && l.key.includes(t)) sc += t.length; });
-        if (sc > score) { score = sc; best = l; }
-      });
-      return score >= 2 ? best : null;
+    const inner = segs.filter((o) => o.prev && o.next && o.fn < 0 && o.seg.length);
+    const allNext = inner.filter((o) => o.best === 0).length, allPrev = inner.filter((o) => o.best === o.seg.length).length;
+    const force = inner.length >= 4 && allNext >= inner.length * 0.75 ? "next" : inner.length >= 4 && allPrev >= inner.length * 0.75 ? "prev" : null;
+    segs.forEach((o) => {
+      const { seg, prev, next } = o;
+      if (o.fn >= 0) { seg.slice(0, o.fn).forEach((it) => take(prev, it)); seg.slice(o.ln + 1).forEach((it) => take(next, it)); return; }
+      const cut = force && prev && next ? (force === "next" ? 0 : seg.length) : o.best;
+      seg.forEach((it, j) => take(j < cut ? prev : next, it));
+    });
+    // Kürzel wie F1, LX31 (Stromkreis/Position) von Typ-Kürzeln wie Q8, KL6 unterscheiden:
+    // sicher Stromkreis = Unternummer (F1.2), bekannte Vorsilbe oder viele verschiedene Nummern;
+    // sonst Stromkreis, wenn das Kürzel neben einem ausgeschriebenen Typ steht und nirgends der einzige Typ-Hinweis wäre
+    const code = (it, g) => { const m = RX_CODE.exec(it.s); return m && it.h >= g.anchor.h * 0.7 ? m : null; };   // kleine Schrift im Symbol = Typ
+    const plain = (it) => !RX_CODE.test(it.s) && !RX_INT.test(it.s) && !RX_POWER.test(it.s) && !RX_POWERWORD.test(it.s) && !RX_ANGLE.test(it.s) && !RX_AMP.test(it.s) && !CIRC_PREFIX.has(it.s.toUpperCase());
+    const enumVals = {};
+    groups.forEach((g) => g.items.forEach((it) => { const m = code(it, g); if (m) (enumVals[m[1].toUpperCase()] ||= new Set()).add(it.s.toUpperCase()); }));
+    const seed = (m, s) => !!m[3] || CIRC_PREFIX.has(m[1].toUpperCase()) || (enumVals[m[1].toUpperCase()] || new Set()).size >= 3;
+    const suspect = new Set();
+    groups.forEach((g) => { if (g.items.some(plain)) g.items.forEach((it) => { const m = code(it, g); if (m && !seed(m)) suspect.add(it.s.toUpperCase()); }); });
+    const circCodes = new Set(suspect);
+    groups.forEach((g) => {
+      const other = g.items.some((it) => plain(it) || (RX_CODE.test(it.s) && (!code(it, g) || (!seed(code(it, g)) && !suspect.has(it.s.toUpperCase())))));
+      if (!other) g.items.forEach((it) => circCodes.delete(it.s.toUpperCase()));
+    });
+    const isCircuit = (it, g) => {
+      if (!RX_CODE.test(it.s)) return RX_AMP.test(it.s) || CIRC_PREFIX.has(it.s.toUpperCase());
+      const m = code(it, g);
+      return !!m && (seed(m) || circCodes.has(it.s.toUpperCase()));
     };
-    const fixtures = groups.map((g) => {
-      const ad = addrOf(g.anchor.s), f = { universe: ad.u, address: ad.a, fid: null, type: "", power: "", circuit: "", x: g.anchor.x, y: g.anchor.y };
-      const ints = [], texts = [];
-      g.items.forEach((it) => {
-        const s = it.s.trim();
+    const intFreq = {};
+    groups.forEach((g) => g.items.forEach((it) => { if (RX_INT.test(it.s)) intFreq[it.s] = (intFreq[it.s] || 0) + 1; }));
+    let fixtures = groups.map((g) => {
+      const ad = g.anchor.addr, f = { universe: ad.u, address: ad.a, fid: null, type: "", power: "", circuit: "", x: g.anchor.x, y: g.anchor.y };
+      const ints = [], texts = [], angles = [], circ = [];
+      g.items.slice().sort((a, b) => a.i - b.i).forEach((it) => {
+        const s = it.s;
         if (RX_POWER.test(s)) f.power = "Output-" + RX_POWER.exec(s)[2];
-        else if (RX_ANGLE.test(s)) { /* Abstrahlwinkel */ }
+        else if (RX_POWERWORD.test(s)) { /* „Output“ ohne Nummer */ }
+        else if (RX_ANGLE.test(s)) angles.push(s.replace(/\s+/g, ""));
         else if (RX_INT.test(s)) ints.push(it);
-        else if (RX_CIRC.test(s) && !(legend.length && legendFor(s))) f.circuit = s;
-        else texts.push(it);
+        else if (isCircuit(it, g)) circ.push(s);
+        else texts.push(s);
       });
-      if (ints.length) { ints.sort((a, b) => dist(a, g.anchor) - dist(b, g.anchor)); f.fid = +ints[0].s.trim(); }
-      f.type = texts.sort((a, b) => a.y - b.y || a.x - b.x).map((t) => t.s.trim()).join(" ").replace(/\s+/g, " ");
+      // FID: die Zahl, die im Plan am seltensten vorkommt (Stromkreis-Nummern wiederholen sich), sonst die nächste an der Adresse
+      if (g.fid) { f.fid = +g.fid.s; ints.forEach((it) => circ.push(it.s)); }
+      else if (ints.length) { ints.sort((a, b) => intFreq[a.s] - intFreq[b.s] || dist(a, g.anchor) - dist(b, g.anchor)); f.fid = +ints[0].s; ints.slice(1).forEach((it) => circ.push(it.s)); }
+      f.circuit = circ.join(" ");
+      f.type = (texts.length ? texts : angles.slice(0, 1)).join(" ");
       return f;
     });
-    // Typ-Text -> Legenden-Name (Token, notfalls Anzahl)
-    // gleiche Beschriftung, andere Reihenfolge (gedrehte Labels) -> ein Typ
-    const tkey = (t) => t.split(/\s+/).map((x) => x.toLowerCase()).sort().join(" ");
-    const texts = {};
-    fixtures.forEach((f) => { const k = tkey(f.type); (texts[k] ||= {})[f.type] = ((texts[k] || {})[f.type] || 0) + 1; });
-    fixtures.forEach((f) => { const v = texts[tkey(f.type)]; f.type = Object.keys(v).sort((a, b) => v[b] - v[a])[0]; });
-    const byType = {};
-    fixtures.forEach((f) => (byType[f.type] ||= []).push(f));
-    const used = new Set(), names = {};
-    Object.keys(byType).forEach((t) => { const l = legendFor(t); if (l) { names[t] = l.name; used.add(l); } });
-    Object.keys(byType).forEach((t) => {
-      if (names[t]) return;
-      const free = legend.filter((l) => !used.has(l) && l.count === byType[t].length);
-      if (free.length === 1) { names[t] = free[0].name; used.add(free[0]); }
+    // Sind die „FIDs“ überwiegend doppelt, waren es keine (Plan ohne Fixture-Nummern)
+    const fc = {}; fixtures.forEach((f) => { if (f.fid != null) fc[f.fid] = (fc[f.fid] || 0) + 1; });
+    const withFid = fixtures.filter((f) => f.fid != null);
+    if (withFid.length && withFid.filter((f) => fc[f.fid] > 1).length > withFid.length * 0.5) fixtures.forEach((f) => (f.fid = null));
+
+    // Kanalzahl: Abstand zur nächsten Adresse im selben Universum
+    const byU = {}; fixtures.forEach((f) => (byU[f.universe] ||= []).push(f));
+    Object.values(byU).forEach((l) => { const as = [...new Set(l.map((f) => f.address))].sort((a, b) => a - b); l.forEach((f) => { const n = as[as.indexOf(f.address) + 1]; f.gap = n ? n - f.address : null; }); });
+    const modeGap = (l) => { const c = {}; l.forEach((f) => { if (f.gap) c[f.gap] = (c[f.gap] || 0) + 1; }); const e = Object.entries(c).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]; return e ? +e[0] : null; };
+
+    // Typen: gleiche Wörter in anderer Reihenfolge (gedrehte Labels) = ein Typ; Lampen ohne Beschriftung nach FID-Hunderter bzw. Kanalzahl
+    const tkey = (t) => t.toLowerCase().split(/\s+/).sort().join(" ");
+    fixtures.forEach((f) => { f.key = f.type ? "t:" + tkey(f.type) : f.fid != null ? "f:" + Math.floor(f.fid / 100) : "g:" + (f.gap || 0); });
+    let G = {};
+    fixtures.forEach((f) => (G[f.key] ||= { key: f.key, list: [], texts: {} }).list.push(f));
+    Object.values(G).forEach((g) => { g.list.forEach((f) => { if (f.type) g.texts[f.type] = (g.texts[f.type] || 0) + 1; }); g.text = Object.keys(g.texts).sort((a, b) => g.texts[b] - g.texts[a])[0] || ""; g.words = new Set(g.text.toLowerCase().split(/\s+/).filter(Boolean)); });
+    // Teil-Beschriftung (ein Label fehlt oder hat einen Zusatz wie „Redner“) zum größeren Typ mit denselben Wörtern
+    const sub = (a, b) => a.size && a.size < b.size && [...a].every((w) => b.has(w));
+    Object.values(G).sort((a, b) => a.list.length - b.list.length).forEach((g) => {
+      if (!g.words.size || !G[g.key]) return;
+      const c = Object.values(G).filter((o) => o !== g && o.words.size && o.list.length >= g.list.length && (sub(g.words, o.words) || sub(o.words, g.words)));
+      if (c.length === 1) { c[0].list.push(...g.list); delete G[g.key]; }
     });
-    // Kanalzahl aus Adressabständen je Typ schätzen
-    const fps = {};
-    Object.entries(byType).forEach(([t, l]) => {
-      const gaps = {};
-      const byU = {}; l.forEach((f) => (byU[f.universe] ||= []).push(f.address));
-      Object.values(byU).forEach((as) => { as.sort((a, b) => a - b); for (let i = 1; i < as.length; i++) { const d = as[i] - as[i - 1]; if (d > 0 && d <= 64) gaps[d] = (gaps[d] || 0) + 1; } });
-      const g = Object.entries(gaps).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
-      fps[t] = g ? +g[0] : null;
+    G = Object.values(G);
+    G.forEach((g) => { g.count = g.list.length; g.footprint = modeGap(g.list); g.tokens = tokensOf(g.text); });
+
+    // Namen aus der Legende: erst über gemeinsame Wörter, dann über die Stückzahl
+    const legend = findLegend(items, anchors);
+    const pairs = [];
+    G.forEach((g) => { if (!g.text) return; const sc = legend.map((l) => { let s = 0; g.tokens.forEach((t) => { if (t.length >= 2 && l.tokens.has(t)) s += t.length; }); return s; });
+      const top = Math.max(0, ...sc), nTop = sc.filter((v) => v === top).length;
+      sc.forEach((s, i) => { if (s >= 2) pairs.push({ g, l: legend[i], s, clear: s === top && nTop === 1 }); }); });
+    const used = new Set();
+    pairs.sort((a, b) => b.s - a.s || (a.l.name.length - b.l.name.length)).forEach((p) => { if (p.g.name || (used.has(p.l) && !p.clear)) return; const top = Math.max(...pairs.filter((q) => q.g === p.g && (!used.has(q.l) || q.clear)).map((q) => q.s)); if (p.s < top) return; p.g.name = p.l.name; used.add(p.l); });
+    G.forEach((g) => {
+      if (g.name) return;
+      const free = legend.filter((l) => !used.has(l) && l.count === g.count), same = G.filter((o) => !o.name && o.count === g.count);
+      if (free.length === 1 && same.length === 1) { g.name = free[0].name; used.add(free[0]); }
     });
-    fixtures.forEach((f) => { f.model = names[f.type] || f.type || "Unbekannt"; f.footprint = fps[f.type]; });
+    G.forEach((g) => {
+      if (!g.name) {
+        const fids = g.list.map((f) => f.fid).filter((v) => v != null);
+        g.name = g.text || (fids.length ? `Unbekannt FID ${Math.min(...fids)}–${Math.max(...fids)}` : g.footprint ? `Unbekannt ${g.footprint}ch` : "Unbekannt");
+      }
+      g.list.forEach((f) => { f.model = g.name; f.footprint = g.footprint; });
+    });
     fixtures.sort((a, b) => (a.fid ?? 1e9) - (b.fid ?? 1e9) || a.universe - b.universe || a.address - b.address);
-    return { fixtures, legend, types: Object.keys(byType).map((t) => ({ text: t, model: names[t] || t, count: byType[t].length, footprint: fps[t] })) };
+    const types = {};
+    G.forEach((g) => { const t = (types[g.name] ||= { text: g.text, model: g.name, count: 0, footprint: g.footprint }); t.count += g.count; });
+    Object.values(types).forEach((t) => { const l = fixtures.filter((f) => f.model === t.model); t.footprint = modeGap(l); l.forEach((f) => (f.footprint = t.footprint)); });
+    fixtures.forEach((f) => { delete f.key; delete f.gap; });
+    return { fixtures, legend: legend.map((l) => ({ name: l.name, raw: l.raw, count: l.count })), types: Object.values(types) };
   }
 
   function toCsv(res) {
@@ -137,7 +247,7 @@
     let all = null, bestN = -1;
     for (let p = 1; p <= Math.min(doc.numPages, 20); p++) {
       const page = await doc.getPage(p), vp = page.getViewport({ scale: 1 }), tc = await page.getTextContent();
-      const items = tc.items.map((it) => ({ s: it.str, x: it.transform[4], y: vp.height - it.transform[5], h: Math.hypot(it.transform[2], it.transform[3]) || it.height || 5 }));
+      const items = tc.items.map((it) => ({ s: it.str, x: it.transform[4], y: vp.height - it.transform[5], h: Math.hypot(it.transform[2], it.transform[3]) || it.height || 5, w: it.width || 0 }));
       const res = parse(items);
       if (res.fixtures.length > bestN) { bestN = res.fixtures.length; all = res; all.page = p; all.pageW = vp.width; all.pageH = vp.height; }
     }
