@@ -138,6 +138,7 @@ async function resolveFlow(p) {
 function fixtureSheet(id) {
   const r = U.check && U.check.fixtures.find((x) => x.id === id);
   if (!r) return;
+  const devUid = r.uid || (r.fix && r.fix.uid) || null;
   const col = statusColor(r.status), canLocate = !!(r.uid && U.devices.find((d) => d.uid === r.uid && !d.missing));
   sheet(`<h2>FID ${r.fid ?? "–"} <span class="muted">· ${esc(r.model)}</span></h2>
     <div class="card list"><div class="srow"><span class="slabel">Zustand</span><span class="sval left"><i class="sdot" style="background:${col}"></i>${ST_TXT[r.status] || r.status}</span></div>
@@ -146,10 +147,22 @@ function fixtureSheet(id) {
 </div>
     ${r.msg ? `<p class="muted">${esc(r.msg)}</p>` : ""}
     ${r.fix ? `<button class="big amber" id="fFix">Richtig setzen</button>` : ""}
+    ${devUid ? `<button class="btn wide" id="fFid">Das ist eine andere FID …</button>` : ""}
     <div class="two"><button class="btn" id="fLit">${ICON.bulb} Anleuchten</button>${canLocate ? `<button class="btn" id="fLoc">Blinken</button>` : `<button class="btn" id="fOk">${r.status === "visual_ok" ? "Haken entfernen" : "Als OK abhaken"}</button>`}</div>`, (b) => {
     $("#fLit", b).onclick = () => { lightIds([r.id], `FID ${r.fid} leuchtet`); closeSheet(); };
     const loc = $("#fLoc", b); if (loc) loc.onclick = async () => { await api("/api/check/locate", { id: r.id, uid: r.uid }); toast(`FID ${r.fid} blinkt`); };
     const okb = $("#fOk", b); if (okb) okb.onclick = async () => { await api("/api/check/mark", { id: r.id, check: r.status === "visual_ok" ? null : "ok" }); vib("ok"); closeSheet(); reloadCheck(); };
+    const ff = $("#fFid", b); if (ff) ff.onclick = async () => {
+      // Lampe gehört zu einer anderen FID: Adresse, Modus und Label dieser FID setzen und die Lampe ihr zuordnen
+      const n = await askNumber("Welche FID ist es?", `Diese Lampe (bisher FID ${r.fid ?? "–"}) bekommt Adresse, Modus und Label der neuen FID.`, "", 9999);
+      if (n == null || n === "" || +n === r.fid) return;
+      const body = { fid: n, uid: devUid };
+      let res = await api("/api/program", body);
+      if (res.conflict) { if (!(await ask("Wirklich?", esc(res.error), "Trotzdem übernehmen"))) return; res = await api("/api/program", { ...body, force: true }); }
+      vib(res.ok ? "ok" : "err");
+      toast(res.ok ? `Jetzt FID ${n}: ${(res.steps || []).join(", ")}` : res.error || "Fehler", !res.ok);
+      closeSheet(); reloadCheck();
+    };
     const fx = $("#fFix", b); if (fx) fx.onclick = async () => { fx.disabled = true; fx.textContent = "wird gesetzt …"; const res = await api("/api/check/fix", { id: r.id, uid: r.fix.uid }); vib(res.ok ? "ok" : "err"); toast(res.ok ? "Gesetzt" : res.error || "Fehler", !res.ok); closeSheet(); reloadCheck(); };
   }, () => { if (r.uid) api("/api/check/locate", { id: r.id, uid: r.uid, on: false }); });
 }
