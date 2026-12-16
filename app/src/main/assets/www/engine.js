@@ -1075,14 +1075,18 @@ function fixtureValues(fx, mode, level, color) {
   Object.entries(fx.preset || {}).forEach(([o, x]) => (v[+o] = +x)); if (!Object.keys(v).length) v[1] = level; return v;
 }
 class Walk {
-  constructor(list, o) { Object.assign(this, { list, mode: o.mode || "preset", level: o.level ?? 255, interval: +o.interval || 0, index: Math.max(0, Math.min(+o.index || 0, list.length - 1)), all_on: !!o.all_on, color: o.color, style: o.style || "single", title: o.title || "", t0: performance.now(), last: 0 }); }
+  constructor(list, o) { Object.assign(this, { list, mode: o.mode || "preset", level: o.level ?? 255, interval: +o.interval || 0, index: Math.max(0, Math.min(+o.index || 0, list.length - 1)), all_on: !!o.all_on, color: o.color, style: o.style || "single", title: o.title || "", pulse: o.pulse || null, t0: performance.now(), last: 0 }); }
   frames(now) { const dt = (now - this.t0) / 1000;
     if (this.interval > 0 && !this.all_on && dt - this.last >= this.interval) { this.index = (this.index + 1) % this.list.length; this.last = dt; }
     const on = this.all_on ? this.list : this.style === "fill" ? this.list.slice(0, this.index + 1) : [this.list[this.index]], fr = {};
     this.list.forEach((f) => (fr[f.universe] ||= new Uint8Array(512)));
-    on.forEach((f) => { const b = fr[f.universe]; Object.entries(fixtureValues(f, this.mode, this.level, this.color)).forEach(([o, x]) => { const c = f.address + +o - 1; if (c >= 1 && c <= 512) b[c - 1] = Math.max(b[c - 1], x); }); });
+    // Pulsieren: zwischen den Werten der Lampe (A) und ihrem zweiten Satz f.alt (B – dunkel oder zweite Farbe) hin und her
+    const P = this.pulse, ph = P ? (dt / P.period) % 1 : 0, mix = !P ? 0 : P.hard ? (ph < 0.5 ? 0 : 1) : 0.5 - 0.5 * Math.cos(2 * Math.PI * ph);
+    on.forEach((f) => { const b = fr[f.universe]; let v = fixtureValues(f, this.mode, this.level, this.color);
+      if (P && f.alt) { const o = {}; new Set([...Object.keys(v), ...Object.keys(f.alt)]).forEach((k) => { const a = +v[k] || 0, z = +f.alt[k] || 0; o[k] = Math.round(a + (z - a) * mix); }); v = o; }
+      Object.entries(v).forEach(([o, x]) => { const c = f.address + +o - 1; if (c >= 1 && c <= 512) b[c - 1] = Math.max(b[c - 1], x); }); });
     return fr; }
-  describe() { const c = this.list[this.index]; return { kind: "walk", index: this.index, count: this.list.length, all_on: this.all_on, interval: this.interval, mode: this.mode, style: this.style, title: this.title,
+  describe() { const c = this.list[this.index]; return { kind: "walk", index: this.index, count: this.list.length, all_on: this.all_on, interval: this.interval, mode: this.mode, style: this.style, title: this.title, pulse: this.pulse ? this.pulse.kind : "",
     color: "#" + this.color.map((x) => x.toString(16).padStart(2, "0")).join(""), fixture: c, text: this.all_on ? "Alle Fixtures an" : `${this.title || "Rig-Check"} ${this.index + 1}/${this.list.length}: ${c?.fid != null ? "FID " + c.fid + " " : ""}${c?.name || ""}` }; }
 }
 class Chase {
@@ -1667,7 +1671,7 @@ async function prepare(list, color, lvl) {
   }
 }
 async function simpleWalk(b) {
-  const color = colorOf(b), lvl = 255;
+  const color = colorOf(b), lvl = b.level == null ? 255 : Math.max(1, Math.min(255, Math.round(+b.level) || 255));
   let list = [];
   if (b.source === "line") {
     const pa = +b.universe, l = liveDevs().filter((d) => d.universe === pa && (!b.node_ip || d.node_ip === b.node_ip));
@@ -1688,7 +1692,17 @@ async function simpleWalk(b) {
     if (!list.length) return [400, { ok: false, error: b.ids ? "Keine Lampen gewählt" : "Keine FIDs in diesem Bereich im Plan" }];
     await prepare(list, color, lvl);
   }
-  st.effect = new Walk(list, { interval: +b.interval || 0, all_on: !!b.all_on, color, level: lvl, title: b.title || "", style: "single" });
+  // Pulsieren: zweiter Wertesatz je Lampe – "dim" = dieselbe Farbe ganz dunkel, "color" = zweite Farbe
+  let pulse = null;
+  if (b.pulse === "dim" || b.pulse === "color") {
+    const c2 = b.pulse === "color" ? colorOf({ color: b.color2 || "#000000" }) : color, l2 = b.pulse === "color" ? lvl : 0;
+    const twin = list.map((f) => ({ ...f, fixed: undefined })); await prepare(twin, c2, l2);
+    list.forEach((f, i) => (f.alt = fixtureValues(twin[i], "preset", l2, c2)));
+    pulse = { kind: b.pulse, period: Math.max(0.2, Math.min(20, +b.period || 1.5)), hard: !!b.hard };
+  }
+  const prev = st.effect;
+  st.effect = new Walk(list, { interval: +b.interval || 0, all_on: !!b.all_on, color, level: lvl, title: b.title || "", style: "single", pulse });
+  if (pulse && prev instanceof Walk && prev.pulse && prev.all_on && b.all_on) st.effect.t0 = prev.t0;      // Takt beim Dazuwählen nicht neu starten
   st.output_on = true; st.blackout = false;
   emit("status", statusJson());
   return { ok: true, count: list.length, status: statusJson() };

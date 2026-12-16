@@ -94,7 +94,7 @@ async function prepare(list, color, lvl) {
   }
 }
 async function simpleWalk(b) {
-  const color = colorOf(b), lvl = 255;
+  const color = colorOf(b), lvl = b.level == null ? 255 : Math.max(1, Math.min(255, Math.round(+b.level) || 255));
   let list = [];
   if (b.source === "line") {
     const pa = +b.universe, l = liveDevs().filter((d) => d.universe === pa && (!b.node_ip || d.node_ip === b.node_ip));
@@ -115,7 +115,17 @@ async function simpleWalk(b) {
     if (!list.length) return [400, { ok: false, error: b.ids ? "Keine Lampen gewählt" : "Keine FIDs in diesem Bereich im Plan" }];
     await prepare(list, color, lvl);
   }
-  st.effect = new Walk(list, { interval: +b.interval || 0, all_on: !!b.all_on, color, level: lvl, title: b.title || "", style: "single" });
+  // Pulsieren: zweiter Wertesatz je Lampe – "dim" = dieselbe Farbe ganz dunkel, "color" = zweite Farbe
+  let pulse = null;
+  if (b.pulse === "dim" || b.pulse === "color") {
+    const c2 = b.pulse === "color" ? colorOf({ color: b.color2 || "#000000" }) : color, l2 = b.pulse === "color" ? lvl : 0;
+    const twin = list.map((f) => ({ ...f, fixed: undefined })); await prepare(twin, c2, l2);
+    list.forEach((f, i) => (f.alt = fixtureValues(twin[i], "preset", l2, c2)));
+    pulse = { kind: b.pulse, period: Math.max(0.2, Math.min(20, +b.period || 1.5)), hard: !!b.hard };
+  }
+  const prev = st.effect;
+  st.effect = new Walk(list, { interval: +b.interval || 0, all_on: !!b.all_on, color, level: lvl, title: b.title || "", style: "single", pulse });
+  if (pulse && prev instanceof Walk && prev.pulse && prev.all_on && b.all_on) st.effect.t0 = prev.t0;      // Takt beim Dazuwählen nicht neu starten
   st.output_on = true; st.blackout = false;
   emit("status", statusJson());
   return { ok: true, count: list.length, status: statusJson() };
