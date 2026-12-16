@@ -42,13 +42,18 @@ SCREENS.stock = () => {
   const ch = L.reduce((a, t) => a + t.modes.reduce((b, m) => b + (m.ch || 0) * m.n, 0), 0);
   return header("Lampenliste", `<span class="count">${total}</span>`) + `
     <p class="muted">${L.length} Typen · ${total} Lampen · ${ch} DMX-Kanäle</p>
-    ${L.map((t) => `<div class="card stock"><div class="sthead"><b class="stn">${t.n}×</b><span class="stm">${esc(t.model)}</span><button class="mini" data-rm="${esc(t.model)}" aria-label="${esc(t.model)} aus dem Plan entfernen">${ICON.x}</button></div>
+    ${L.map((t) => `<div class="card stock"><div class="sthead"><b class="stn">${t.n}×</b><button class="stm stren" data-ren="${esc(t.model)}">${esc(t.model)} ${svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>', 16)}</button><button class="mini" data-rm="${esc(t.model)}" aria-label="${esc(t.model)} aus dem Plan entfernen">${ICON.x}</button></div>
       ${t.modes.map((m) => `<div class="srow"><span class="slabel grow">${esc(modeTxt(m))}</span><span class="sval val"><b>${m.n}×</b></span></div>`).join("")}
       ${t.unis.length ? `<div class="muted small">Universum ${t.unis.map((u) => uNum(u)).join(", ")}</div>` : ""}</div>`).join("")}
     <button class="btn wide" id="kShare">${ICON.share} Als Text teilen</button>`;
 };
 BIND.stock = (el) => {
   const pl = $("#kPlan", el); if (pl) pl.onclick = planSheet;
+  $$("[data-ren]", el).forEach((x) => (x.onclick = () => renameType(x.dataset.ren, async (to) => {
+    const r = await api("/api/simple/rename_type", { from: x.dataset.ren === "Ohne Typ" ? "" : x.dataset.ren, to });
+    if (r.ok === false) return toast(r.error || "Fehler", true);
+    toast(`Umbenannt: ${r.count} Lampen`); U.patch = await api("/api/patch"); planChanged(); render();
+  })));
   $$("[data-rm]", el).forEach((x) => (x.onclick = async () => {
     const m = x.dataset.rm, n = (U.patch.fixtures || []).filter((f) => (f.model || "Ohne Typ") === m).length;
     if (!(await ask("Aus dem Plan entfernen?", `${n}× ${esc(m)} werden aus diesem Plan gelöscht (z. B. Hauslicht). Die Lampen selbst bleiben unverändert.`, "Entfernen", "Behalten", true))) return;

@@ -286,6 +286,15 @@ function renameSheet(p) {
     $("#rnOk", b).onclick = async () => { await api("/api/simple/project_rename", { id: p.id, name: i.value }); U.patch = await api("/api/patch"); planSheet(); render(); };
   });
 }
+// Lampentyp umbenennen (Import-Übersicht und Lampenliste)
+function renameType(from, done) {
+  sheet(`<h2>Typ umbenennen</h2><p class="muted">Gilt für alle Lampen dieses Typs im Plan. Tipp: Den Namen so lassen, wie die Lampe sich per RDM meldet (z. B. „Q-8 RGBW“), dann findet die App sie leichter.</p>
+    <input class="text" id="rtName" value="${esc(from)}" maxlength="60"><button class="big amber" id="rtOk">Speichern</button>`, (b) => {
+    const i = $("#rtName", b); i.focus(); i.select();
+    const ok = () => { const v = i.value.trim(); if (!v) return toast("Bitte einen Namen eingeben", true); closeSheet(); if (v !== from) done(v); };
+    $("#rtOk", b).onclick = ok; i.onkeydown = (e) => { if (e.key === "Enter") ok(); };
+  });
+}
 function pasteSheet() {
   sheet(`<h2>Liste einfügen</h2><p class="muted">Aus Excel, Numbers oder einer Mail kopieren und hier einfügen – erste Zeile mit den Spaltennamen.</p>
     <textarea id="pText" class="text area" placeholder="FID;Lampe;Mode;Adresse&#10;101;Robe Spiider;Mode 1;1.1&#10;102;Robe Spiider;Mode 1;1.49"></textarea>
@@ -324,7 +333,12 @@ async function importPdf(file) {
   const fids = res.fixtures.filter((f) => f.fid != null).map((f) => f.fid), noFid = res.fixtures.length - fids.length;
   const cnt = {}; fids.forEach((f) => (cnt[f] = (cnt[f] || 0) + 1));
   const dup = Object.values(cnt).filter((n) => n > 1).length;
-  const types = res.types.slice().sort((a, b) => b.count - a.count), off = new Set();
+  const off = new Set();
+  pdfImportSheet(file, res, off, { fids, noFid, dup });
+}
+function pdfImportSheet(file, res, off, info) {
+  const { fids, noFid, dup } = info;
+  const types = res.types.slice().sort((a, b) => b.count - a.count);
   const draw = (b) => {
     const n = res.fixtures.filter((f) => !off.has(f.model)).length;
     $("#pdfH", b).textContent = off.size ? `${n} von ${res.fixtures.length} Lampen übernehmen` : `${res.fixtures.length} Lampen im PDF`;
@@ -333,12 +347,24 @@ async function importPdf(file) {
   };
   sheet(`<h2 id="pdfH"></h2>
     <p class="muted small">Tippe auf einen Typ, den du nicht brauchst (z. B. Hauslicht) – er wird nicht übernommen.</p>
-    <div class="card list">${types.map((t) => `<button class="srow tyrow" data-ty="${esc(t.model)}"><span class="sval left"><b>${t.count}×</b> ${esc(t.model)}</span><span class="muted">${t.footprint ? t.footprint + "ch" : "?"}</span><span class="tyx">${ICON.x}</span></button>`).join("")}</div>
+    <div class="card list">${types.map((t) => `<button class="srow tyrow" data-ty="${esc(t.model)}"><span class="sval left"><b>${t.count}×</b> ${esc(t.model)}</span><span class="muted">${t.footprint ? t.footprint + "ch" : "?"}</span><span class="tyx">${ICON.x}</span></button><button class="mini tyren" data-tren="${esc(t.model)}" aria-label="${esc(t.model)} umbenennen">${svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>', 18)}</button>`).join("")}</div>
     <p class="muted small">${fids.length ? `FID ${Math.min(...fids)}–${Math.max(...fids)} · ` : ""}Universen ${[...new Set(res.fixtures.map((f) => f.universe))].sort((a, b) => a - b).join(", ")}${noFid ? ` · ${noFid} ohne FID` : ""}${dup ? ` · ${dup} FIDs doppelt` : ""}. Kanalzahl aus den Adressabständen geschätzt.</p>
     <label class="check"><input type="checkbox" id="pdfBg" checked><span>Zeichnung als Hintergrund im Plan zeigen</span></label>
     <button class="big amber" id="pdfOk">Als Plan übernehmen</button><button class="big dark" id="pdfNo">Abbrechen</button>`, (b) => {
     draw(b);
     $$("[data-ty]", b).forEach((r) => (r.onclick = () => { const m = r.dataset.ty; off.has(m) ? off.delete(m) : off.add(m); draw(b); }));
+    $$("[data-tren]", b).forEach((r) => (r.onclick = () => {
+      const from = r.dataset.tren;
+      renameType(from, (to) => {
+        res.fixtures.forEach((f) => { if (f.model === from) f.model = to; });
+        const t = res.types.find((x) => x.model === from), t2 = res.types.find((x) => x.model === to);
+        if (t && t2 && t !== t2) { t2.count += t.count; res.types.splice(res.types.indexOf(t), 1); } else if (t) t.model = to;
+        if (off.delete(from)) off.add(to);
+        pdfImportSheet(file, res, off, info);
+      });
+      // Abbrechen (Blatt geschlossen ohne Speichern) → Übersicht wieder zeigen
+      U.onSheetClose = () => setTimeout(() => { if (!sheetOpen()) pdfImportSheet(file, res, off, info); }, 0);
+    }));
     $("#pdfNo", b).onclick = closeSheet;
     $("#pdfOk", b).onclick = async () => {
       const withBg = $("#pdfBg", b).checked;
@@ -1198,13 +1224,18 @@ SCREENS.stock = () => {
   const ch = L.reduce((a, t) => a + t.modes.reduce((b, m) => b + (m.ch || 0) * m.n, 0), 0);
   return header("Lampenliste", `<span class="count">${total}</span>`) + `
     <p class="muted">${L.length} Typen · ${total} Lampen · ${ch} DMX-Kanäle</p>
-    ${L.map((t) => `<div class="card stock"><div class="sthead"><b class="stn">${t.n}×</b><span class="stm">${esc(t.model)}</span><button class="mini" data-rm="${esc(t.model)}" aria-label="${esc(t.model)} aus dem Plan entfernen">${ICON.x}</button></div>
+    ${L.map((t) => `<div class="card stock"><div class="sthead"><b class="stn">${t.n}×</b><button class="stm stren" data-ren="${esc(t.model)}">${esc(t.model)} ${svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>', 16)}</button><button class="mini" data-rm="${esc(t.model)}" aria-label="${esc(t.model)} aus dem Plan entfernen">${ICON.x}</button></div>
       ${t.modes.map((m) => `<div class="srow"><span class="slabel grow">${esc(modeTxt(m))}</span><span class="sval val"><b>${m.n}×</b></span></div>`).join("")}
       ${t.unis.length ? `<div class="muted small">Universum ${t.unis.map((u) => uNum(u)).join(", ")}</div>` : ""}</div>`).join("")}
     <button class="btn wide" id="kShare">${ICON.share} Als Text teilen</button>`;
 };
 BIND.stock = (el) => {
   const pl = $("#kPlan", el); if (pl) pl.onclick = planSheet;
+  $$("[data-ren]", el).forEach((x) => (x.onclick = () => renameType(x.dataset.ren, async (to) => {
+    const r = await api("/api/simple/rename_type", { from: x.dataset.ren === "Ohne Typ" ? "" : x.dataset.ren, to });
+    if (r.ok === false) return toast(r.error || "Fehler", true);
+    toast(`Umbenannt: ${r.count} Lampen`); U.patch = await api("/api/patch"); planChanged(); render();
+  })));
   $$("[data-rm]", el).forEach((x) => (x.onclick = async () => {
     const m = x.dataset.rm, n = (U.patch.fixtures || []).filter((f) => (f.model || "Ohne Typ") === m).length;
     if (!(await ask("Aus dem Plan entfernen?", `${n}× ${esc(m)} werden aus diesem Plan gelöscht (z. B. Hauslicht). Die Lampen selbst bleiben unverändert.`, "Entfernen", "Behalten", true))) return;

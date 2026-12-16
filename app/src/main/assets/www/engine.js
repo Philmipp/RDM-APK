@@ -1609,6 +1609,22 @@ async function simpleAPI(a, b) {
   }
   if (a === "plan_source") { st.patch.plan = { ...(st.patch.plan || {}), source: String(b.source || "").slice(0, 60) }; const e = PROJ.list.find((p) => p.id === PROJ.cur); if (e) { e.name = st.patch.plan.source; projIndex(); } savePatch(); return { ok: true }; }
   if (a === "plan_clear") return projAPI("project_close", b);
+  if (a === "rename_type") {
+    // Typ umbenennen: alle Lampen dieses Typs, Namen/Labels, die mit dem alten Typ anfangen, und gelernte Profile
+    const from = b.from || "", to = String(b.to || "").trim().slice(0, 60);
+    if (!to) return [400, { ok: false, error: "Bitte einen Namen eingeben" }];
+    let n = 0;
+    st.patch.fixtures.forEach((f) => {
+      if ((f.model || "") !== from) return;
+      f.model = to; n++;
+      if (f.name && from && f.name.startsWith(from)) f.name = to + f.name.slice(from.length);
+    });
+    ["model_profiles", "model_presets"].forEach((k) => { const o = st.patch[k] || {}; if (from in o && !(to in o)) { o[to] = o[from]; delete o[from]; } });
+    const ms = st.patch.model_slots || {};
+    Object.keys(ms).forEach((k) => { if (k.startsWith(from + "|")) { const nk = to + k.slice(from.length); if (!(nk in ms)) ms[nk] = ms[k]; delete ms[k]; } });
+    if (n) { savePatch(); log("info", `Typ „${from || "ohne Typ"}“ heißt jetzt „${to}“ (${n} Lampen)`); }
+    return { ok: true, count: n };
+  }
   if (a === "remove_type") {
     // Typ aus dem Plan löschen (z. B. Hauslicht), Lampen selbst bleiben unverändert
     const m = b.model || "", before = st.patch.fixtures.length;
