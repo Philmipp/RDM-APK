@@ -48,9 +48,11 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "out/RDM-Tool-1.0.${GITHUB_RUN_NUMBER}.apk"
 
       - uses: actions/upload-artifact@v5
+        continue-on-error: true   # Speicher für Build-Dateien kann voll sein; die APK kommt ohnehin ins Release
         with:
           name: RDM-Tool-APK
           path: out/*.apk
+          retention-days: 3
 
       - name: Release veröffentlichen
         if: github.ref == 'refs/heads/main'
