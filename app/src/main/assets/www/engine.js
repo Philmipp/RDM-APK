@@ -1086,7 +1086,7 @@ class Walk {
       if (P && f.alt) { const o = {}; new Set([...Object.keys(v), ...Object.keys(f.alt)]).forEach((k) => { const a = +v[k] || 0, z = +f.alt[k] || 0; o[k] = Math.round(a + (z - a) * mix); }); v = o; }
       Object.entries(v).forEach(([o, x]) => { const c = f.address + +o - 1; if (c >= 1 && c <= 512) b[c - 1] = Math.max(b[c - 1], x); }); });
     return fr; }
-  describe() { const c = this.list[this.index]; return { kind: "walk", index: this.index, count: this.list.length, all_on: this.all_on, interval: this.interval, mode: this.mode, style: this.style, title: this.title, pulse: this.pulse ? this.pulse.kind : "",
+  describe() { const c = this.list[this.index]; return { kind: "walk", index: this.index, count: this.list.length, all_on: this.all_on, interval: this.interval, mode: this.mode, style: this.style, title: this.title, pulse: this.pulse ? this.pulse.kind : "", ids: this.all_on ? this.list.map((f) => f.id).filter((x) => x != null) : null,
     color: "#" + this.color.map((x) => x.toString(16).padStart(2, "0")).join(""), fixture: c, text: this.all_on ? "Alle Fixtures an" : `${this.title || "Rig-Check"} ${this.index + 1}/${this.list.length}: ${c?.fid != null ? "FID " + c.fid + " " : ""}${c?.name || ""}` }; }
 }
 class Chase {

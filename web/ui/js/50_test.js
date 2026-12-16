@@ -1,9 +1,10 @@
-// ------------------------------------------------------------ TESTEN: Chaser nach FID, Strang oder Adresse
+// ------------------------------------------------------------ TESTEN: Chaser nach FID, Strang, Adresse oder Auswahl im Plan
 async function loadLines() {
   const r = await api("/api/simple/lines", {});
   U.lines = r.ports || []; U.lineNodes = r.nodes || 0;
   const T = U.test;
   if (T.by == null) T.by = hasPlan() ? "fid" : "line";
+  if (T.by === "plan" && !planTestable()) T.by = hasPlan() ? "fid" : "line";
   if (!U.lines[T.port] || !(U.lines[T.port].count || U.lines[T.port].plan)) { const i = U.lines.findIndex((p) => p.count || p.plan); if (i >= 0) T.port = i; }
   if (hasPlan() && !T.from) { const f = U.patch.fixtures.map((x) => x.fid).filter((x) => x != null); if (f.length) { T.from = String(Math.min(...f)); T.to = String(Math.max(...f)); } }
   if (U.screen === "test") render();
@@ -12,10 +13,54 @@ const walking = () => !!(U.status.effect && U.status.effect.kind === "walk" && !
 const manualRun = () => walking() && !U.status.effect.interval;
 function runText() {
   const e = U.status.effect, T = U.test;
-  if (!e) return T.by === "line" ? "Alle Lampen eines Ports nach Adresse, aufsteigend – auch Lampen ohne RDM aus dem Plan." : T.by === "block" ? "Schritt für Schritt durch Adressblöcke – für Lampen ohne RDM und ohne Plan." : "FID für FID, aufsteigend.";
+  if (!e) return T.by === "line" ? "Alle Lampen eines Ports nach Adresse, aufsteigend – auch Lampen ohne RDM aus dem Plan." : T.by === "block" ? "Schritt für Schritt durch Adressblöcke – für Lampen ohne RDM und ohne Plan." : T.by === "plan" ? "Lampe für Lampe durch die Auswahl, nach FID." : "FID für FID, aufsteigend.";
   if (e.all_on) return `Leuchten: ${esc(e.title || "alle")}`;
   const f = e.fixture || {};
   return `<b>${e.index + 1} von ${e.count}</b> · ${f.fid != null ? "FID " + f.fid + " · " : ""}${f.name && f.fid == null && !/^Adr\./.test(f.name) ? esc(f.name) + " · " : ""}Adr. ${uNum(f.universe)}.${f.address}${f.footprint > 1 ? "–" + (f.address + f.footprint - 1) : ""}${U.test.by === "line" && !f.rdm ? " · ohne RDM" : ""}`;
+}
+// ---- Auswahl im Plan: Lampen antippen oder Rahmen ziehen, dann Chaser oder „Auswahl an“
+const planTestable = () => hasPlan() && hasPos();
+function selIds() { const fx = new Map(((PV.data && PV.data.fixtures) || []).map((f) => [f.id, f])); return [...VW.lit].filter((id) => fx.has(id)).sort((a, b) => (fx.get(a).fid ?? 1e9) - (fx.get(b).fid ?? 1e9) || a - b); }
+const selText = () => { const n = VW.lit.size; return n ? `<b>${n}</b> ${n === 1 ? "Lampe" : "Lampen"} gewählt` : TP.rect ? "Rahmen über die Lampen ziehen" : "Lampen antippen oder Rahmen ziehen"; };
+// Auswahl geändert: Zähler nachziehen und, wenn gerade etwas läuft, sofort mit der neuen Auswahl weitermachen
+function testSel() {
+  const t = $("#tSelN"); if (t) t.innerHTML = selText();
+  const k = $("#tSelNone"); if (k) k.disabled = !VW.lit.size;
+  if (TP.view) TP.view.draw();
+  if (!U.status.effect || U.status.effect.kind !== "walk") return;
+  clearTimeout(TP.tSend); TP.tSend = setTimeout(() => { if (!VW.lit.size) api("/api/simple/stop", {}); else testStart(!!U.status.effect.all_on, true); }, 80);
+}
+async function mountTestPlan(slot) {
+  litCheck();
+  if (TP.wrap && TP.key === VW.litKey && (TP.view || TP.loading)) { slot.replaceWith(TP.wrap); if (TP.view) { TP.view.ro.observe(TP.view.cv); TP.view.draw(); } return; }
+  const w = document.createElement("div"); w.className = "tplan"; w.id = "tPlan";
+  w.innerHTML = `<canvas class="pvc"></canvas>
+    <div class="zbtns"><button class="zb" data-z="in" aria-label="Vergrößern">${ICON.plus}</button><button class="zb" data-z="out" aria-label="Verkleinern">${ICON.minus}</button><button class="zb" data-z="fit" aria-label="Alles zeigen">${ICON.fit}</button><button class="zb" data-z="full" aria-label="Groß öffnen, auch in 3D">${VICON.expand}</button></div>
+    <div class="vw-busy"><div class="spin sm"></div><span>Plan wird geladen …</span></div>`;
+  TP.wrap = w; TP.key = VW.litKey; TP.view = null; TP.loading = true; slot.replaceWith(w);
+  const pj = await api("/api/simple/projects"), sc = await planScene(pj.cur, () => TP.wrap === w);
+  if (TP.wrap !== w) return; TP.loading = false;
+  const busy = $(".vw-busy", w); busy.classList.add("hidden"); $("span", busy).textContent = "wird schärfer …";
+  if (!sc || sc.empty || !sc.dots().length) { TP.wrap = null; w.classList.add("empty"); w.innerHTML = `<p class="muted">Dieser Plan hat keine Positionen für die Lampen. Mit einem PDF-Plan oder MVR geht die Auswahl im Plan.</p>`; return; }
+  const o = { world: sc.world, page: sc.page, marks: [], dots: sc.dots, nn: sc.nn, mm: () => null, onBase: sc.onBase, tool: () => "lit", rect: () => TP.rect, busyEl: () => busy,
+    onLight: (f) => { selToggle(f); testSel(); }, onLightMany: (l) => { if (selMany(l, ["gewählt", "abgewählt"])) testSel(); } };
+  if (sc.useGeo) o.geo = sc.useGeo;
+  const v = (TP.view = new DocView($("canvas", w), o)); v.pre = sc.pre; if (sc.page && sc.doc.base) v.base = sc.doc.base;
+  $$("[data-z]", w).forEach((b) => (b.onclick = () => { const z = b.dataset.z; if (z === "full") return openViewer({ tool: "lit", keep: true }); if (z === "fit") { v.fit(); v.changed(); } else v.zoomBy(z === "in" ? 1.7 : 1 / 1.7); }));
+}
+// Farbe: fünf schnelle Farben, dahinter alles Weitere (eigene Farbe, Helligkeit, Pulsieren)
+const QUICK = [0, 2, 5, 7, 4];
+function lightRow() {
+  const L = light(), quick = QUICK.map((i) => LITC[i]), own = !quick.some(([, c]) => c === L.color.toLowerCase());
+  const sp = (LITSPEED.find(([v]) => v === L.speed) || [0, "Mittel"])[1].toLowerCase();
+  const extra = [L.level < 100 ? `Helligkeit ${L.level} %` : "", L.pulse === "dim" ? `pulsiert hell/dunkel · ${sp}` : L.pulse === "color" ? `pulsiert zwischen 2 Farben · ${sp}` : ""].filter(Boolean).join(" · ");
+  return `<div class="label">Farbe</div>
+    <div class="colors">${quick.map(([n, c]) => `<button class="color ${L.color.toLowerCase() === c ? "sel" : ""}" data-c="${c}" style="background:${c}" aria-label="${n}"></button>`).join("")}<button class="color more ${own ? "sel" : ""}" id="tMore" ${own ? `style="background:${L.color}"` : ""} aria-label="Mehr: eigene Farbe, Helligkeit, Pulsieren">${ICON.sliders}</button></div>
+    ${extra ? `<button class="linkrow" id="tMore2">${extra} ✎</button>` : ""}`;
+}
+function testLight() {
+  if (U.screen === "test") { testParams(); render(); }
+  clearTimeout(TP.tLight); TP.tLight = setTimeout(() => { const e = U.status.effect; if (e && e.kind === "walk") testStart(!!e.all_on, true); }, 80);
 }
 function portChips(sel, key) {
   const list = U.lines.length ? U.lines : [{ port: 1, universe: 0, count: 0, plan: 0, node: "" }];
@@ -36,17 +81,21 @@ SCREENS.test = () => {
   else if (T.by === "line") src = portChips(T.port, "line");
   else src = portChips(T.port, "block") + `<div class="three"><label class="field">Von Adr.<input id="bFrom" inputmode="numeric" value="${esc(T.bFrom)}"></label><label class="field">Bis Adr.<input id="bTo" inputmode="numeric" value="${esc(T.bTo)}"></label><label class="field">Kanäle je Lampe<input id="bSize" inputmode="numeric" value="${esc(T.bSize)}"></label></div>
     <div class="chips small">${[1, 2, 3, 4, 6, 8, 10, 12, 16].map((n) => `<button class="chip mini2 ${+T.bSize === n ? "sel" : ""}" data-bs="${n}">${n}</button>`).join("")}</div>`;
-  return header("Testen") + `
-    <div class="seg"><button data-by="fid" class="${T.by === "fid" ? "sel" : ""}">Nach FID</button><button data-by="line" class="${T.by === "line" ? "sel" : ""}">Nach Strang</button><button data-by="block" class="${T.by === "block" ? "sel" : ""}">Nach Adresse</button></div>
-    ${src}
-    ${T.by === "block" ? `<p class="muted small">Setzt alle Kanäle eines Blocks auf voll. Bei Lampen mit Strobe-Kanal lieber „Nach Strang“ mit Plan nehmen.</p>` : `<div class="label">Farbe</div>
-    <div class="colors">${COLORS.map(([n, c]) => `<button class="color ${T.color === c ? "sel" : ""}" data-c="${c}" style="background:${c}" aria-label="${n}"></button>`).join("")}</div>`}
+  const byPlan = T.by === "plan", segB = (k, t) => `<button data-by="${k}" class="${T.by === k ? "sel" : ""}">${t}</button>`;
+  if (byPlan) src = `<div id="tPlan" class="tplan"></div>
+    <div class="tsel"><span id="tSelN">${selText()}</span><button class="btn ${TP.rect ? "on" : ""}" id="tRect" aria-pressed="${TP.rect ? "true" : "false"}">${VICON.frame}<span>Rahmen</span></button><button class="btn" id="tSelAll">Alle</button><button class="btn" id="tSelNone" ${VW.lit.size ? "" : "disabled"}>Keine</button></div>`;
+  // Im Plan stehen Start und An/Aus direkt unter der Zeichnung, damit man sie beim Bedienen sieht; Farbe und Tempo darunter
+  const look = `${T.by === "block" ? `<p class="muted small">Setzt alle Kanäle eines Blocks auf voll. Bei Lampen mit Strobe-Kanal lieber „Nach Strang“ mit Plan nehmen.</p>` : lightRow()}
     <div class="label">Tempo</div>
-    <div class="seg plain">${SPEEDS.map(([n, s]) => `<button data-s="${s}" class="${T.speed === s ? "sel" : ""}">${n}</button>`).join("")}</div>
-    ${run && manualRun() ? `<div class="two tall"><button class="big dark" id="tPrev">${ICON.back} vorige</button><button class="big blue" id="tNext">nächste ${ICON.next}</button></div>` : ""}
+    <div class="seg plain">${SPEEDS.map(([n, s]) => `<button data-s="${s}" class="${T.speed === s ? "sel" : ""}">${n}</button>`).join("")}</div>`;
+  const run_ = `${run && manualRun() ? `<div class="two tall"><button class="big dark" id="tPrev">${ICON.back} vorige</button><button class="big blue" id="tNext">nächste ${ICON.next}</button></div>` : ""}
     <button class="big ${run ? "red" : "blue"}" id="tPlay">${run ? "Stopp" : T.speed === 0 ? "Start (von Hand)" : "Chaser starten"}</button>
     <div class="card runtext" id="tRun">${runText()}</div>
-    <div class="two"><button class="btn" id="tAll">Alle an</button><button class="btn" id="tOff">Alles aus</button></div>
+    <div class="two"><button class="btn" id="tAll">${byPlan ? "Auswahl an" : "Alle an"}</button><button class="btn" id="tOff">Alles aus</button></div>`;
+  return header("Testen") + `
+    <div class="seg ${planTestable() ? "four" : ""}">${segB("fid", "Nach FID")}${segB("line", "Nach Strang")}${segB("block", "Nach Adresse")}${planTestable() ? segB("plan", "Im Plan") : ""}</div>
+    ${src}
+    ${byPlan ? run_ + look : look + run_}
     ${PREF.volkeys && T.speed === 0 ? `<p class="muted small centertext">Von Hand: Lautstärke + / − = nächste / vorige Lampe</p>` : ""}`;
 };
 function testParams() {
@@ -56,14 +105,15 @@ function testParams() {
   if (g("bFrom") != null) T.bFrom = g("bFrom"); if (g("bTo") != null) T.bTo = g("bTo"); if (g("bSize") != null) T.bSize = g("bSize");
   const p = U.lines[T.port];
   if (T.by === "line") return p ? { source: "line", universe: p.universe, node_ip: U.lineNodes > 1 ? p.ip : null, title: `Port ${p.port}` } : null;
+  if (T.by === "plan") { const ids = selIds(); return ids.length ? { ids, title: `Auswahl im Plan · ${ids.length}` } : null; }
   if (T.by === "block") return p ? { source: "block", universe: p.universe, from: +T.bFrom || 1, to: +T.bTo || 512, size: +T.bSize || 1, title: `Port ${p.port} · je ${+T.bSize || 1} Kanäle` } : null;
   if (!hasPlan()) return null;
   return { fid_from: T.from, fid_to: T.to, title: `FID ${T.from}–${T.to}` };
 }
-async function testStart(allOn) {
+async function testStart(allOn, quiet) {
   const p = testParams(), T = U.test;
-  if (!p) { vib("err"); return toast(T.by === "fid" ? "Ohne Plan: „Nach Strang“ oder „Nach Adresse“ nehmen" : "Kein Port – ist der Node verbunden?", true); }
-  const r = await api("/api/simple/walk", { ...p, color: T.color, interval: allOn ? 0 : T.speed, all_on: allOn });
+  if (!p) { if (quiet) return; vib("err"); return toast(T.by === "plan" ? "Erst im Plan Lampen antippen oder einen Rahmen ziehen" : T.by === "fid" ? "Ohne Plan: „Nach Strang“ oder „Nach Adresse“ nehmen" : "Kein Port – ist der Node verbunden?", true); }
+  const r = await api("/api/simple/walk", { ...p, ...(T.by === "block" ? {} : lightParams()), interval: allOn ? 0 : T.speed, all_on: allOn });
   if (r.ok === false) { vib("err"); toast(r.error, true); }
 }
 async function testStep(d) { if (!manualRun()) return; await api("/api/simple/step", { delta: d }); }
@@ -72,7 +122,17 @@ BIND.test = (el) => {
   $$("[data-by]", el).forEach((b) => (b.onclick = () => { testParams(); T.by = b.dataset.by; render(); }));
   $$("[data-port]", el).forEach((b) => (b.onclick = () => { testParams(); T.port = +b.dataset.port; render(); if (walking()) testStart(false); }));
   $$("[data-bs]", el).forEach((b) => (b.onclick = () => { testParams(); T.bSize = +b.dataset.bs; render(); }));
-  $$("[data-c]", el).forEach((b) => (b.onclick = () => { testParams(); T.color = b.dataset.c; render(); if (U.status.effect) testStart(!!U.status.effect.all_on); }));
+  $$("[data-c]", el).forEach((b) => (b.onclick = () => { light().color = b.dataset.c; savePref(); testLight(); }));
+  const more = () => lightSheet(testLight, () => !!U.status.effect);
+  const m1 = $("#tMore", el); if (m1) m1.onclick = more;
+  const m2 = $("#tMore2", el); if (m2) m2.onclick = more;
+  const slot = $("#tPlan", el);
+  if (slot) {
+    mountTestPlan(slot);
+    $("#tRect", el).onclick = () => { TP.rect = !TP.rect; testParams(); render(); };
+    $("#tSelAll", el).onclick = () => { VW.lit = new Set(((PV.data && PV.data.fixtures) || []).map((f) => f.id)); testSel(); };
+    $("#tSelNone", el).onclick = () => { VW.lit = new Set(); testSel(); };
+  }
   $$("[data-s]", el).forEach((b) => (b.onclick = () => { testParams(); T.speed = +b.dataset.s; render(); if (walking()) testStart(false); }));
   $("#tPlay", el).onclick = async () => { if (walking()) await api("/api/simple/stop", {}); else await testStart(false); };
   $("#tAll", el).onclick = () => testStart(true);

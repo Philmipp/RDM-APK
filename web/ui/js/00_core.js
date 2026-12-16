@@ -26,7 +26,6 @@ const ICON = {
   plan: svg('<path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/>', 22, 2),
   keypad: svg('<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h.01M12 8h.01M16 8h.01M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01"/>', 22, 2.6),
 };
-const COLORS = [["Weiß", "#ffffff"], ["Rot", "#ff3b2f"], ["Grün", "#2fd16f"], ["Blau", "#2f6bff"], ["Gelb", "#ffd23f"], ["Magenta", "#e64bd8"]];
 const SPEEDS = [["von Hand", 0], ["langsam", 1.2], ["mittel", 0.6], ["schnell", 0.25]];
 const NAPP = window.NativeApp || null;
 const UPD = window.NativeUpdate || null;
@@ -38,7 +37,7 @@ function savePref() { try { localStorage.setItem("rdm.ui", JSON.stringify(PREF))
 const U = {
   screen: "home", stack: [], status: {}, nodes: [], devices: [], patch: { fixtures: [] }, log: [], check: null, checking: false,
   types: null, model: null, pos: {}, num: "", pick: null, entry: "plan", pendingMode: null, nextAddr: {}, located: null,
-  test: { by: null, port: 0, color: "#ffffff", speed: 0.6, from: "", to: "", bFrom: "1", bTo: "512", bSize: 2 }, lines: [], vis: null, more: false,
+  test: { by: null, port: 0, speed: 0.6, from: "", to: "", bFrom: "1", bTo: "512", bSize: 2 }, lines: [], vis: null, more: false,
   autoDisc: false, started: Date.now(), dev: null, dmx: { u: 0, ch: 1 }, upd: { state: "none" },
 };
 
@@ -220,6 +219,7 @@ function render() {
 }
 function refresh(what) {
   litBar();
+  if (what === "status" || what === "all") viewerStatus();
   if (REFRESH[U.screen]) REFRESH[U.screen](what);
 }
 const header = (title, right = "") => `<div class="head"><button class="icon" data-back aria-label="Zurück">${ICON.back}</button><h1>${title}</h1>${right}</div>`;

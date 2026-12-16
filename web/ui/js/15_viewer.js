@@ -9,6 +9,7 @@ const VICON = {
   erase: svg('<path d="M4 16l9-9 6 6-6 6H8z"/><path d="M11 9l6 6M4 20h16"/>', 22, 2),
   bulb: svg('<path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.500 10.900c.500.400.900 1 .900 1.600V16h5.200v-.500c0-.600.300-1.200.900-1.600A6 6 0 0012 3z"/>', 22, 2),
   frame: svg('<path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3" /><circle cx="12" cy="12" r="2.200"/>', 20, 2),
+  expand: svg('<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>', 22, 2),
   undo: svg('<path d="M8 5L3 10l5 5"/><path d="M3 10h10a6 6 0 010 12h-2"/>', 22, 2.2),
   cube: svg('<path d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path d="M4 7.500l8 4.500 8-4.500M12 12v9"/>', 22, 2),
 };
@@ -110,6 +111,9 @@ class DocView {
     this.ro = new ResizeObserver(() => { if (!cv.isConnected) return this.ro.disconnect(); const first = !this.v.s; this.size(); if (first) this.fit(); this.changed(); });
     this.ro.observe(cv);
   }
+  // eingebettet (Reiter Testen) bringt die Ansicht ihr eigenes Werkzeug mit
+  get tool() { return this.o.tool ? this.o.tool() : VW.tool; }
+  get rectOn() { return this.o.rect ? this.o.rect() : VW.rect; }
   size() { const r = this.cv.getBoundingClientRect(); this.dpr = Math.min(window.devicePixelRatio || 1, 2.5); this.w = r.width; this.h = r.height;
     const W = Math.round(r.width * this.dpr), H = Math.round(r.height * this.dpr); if (this.cv.width !== W || this.cv.height !== H) { this.cv.width = W; this.cv.height = H; } }
   fit() { const W = this.o.world, m = 10; if (!this.w) return; this.fitS = Math.min((this.w - 2 * m) / W.w, (this.h - 2 * m) / W.h);
@@ -144,7 +148,7 @@ class DocView {
     } catch (e) { /* abgebrochen: der nächste Ausschnitt läuft schon */ }
     finally { if (this.task === job) { this.task = null; this.busy(false); } }
   }
-  busy(on) { const b = $("#vwBusy"); if (b) b.classList.toggle("hidden", !on); }
+  busy(on) { const b = this.o.busyEl ? this.o.busyEl() : $("#vwBusy"); if (b) b.classList.toggle("hidden", !on); }
   // ---- Markierungen
   snap() { this.hist.push(JSON.stringify(this.marks)); if (this.hist.length > 40) this.hist.shift(); }
   commit() { clearTimeout(this.tSave); this.tSave = setTimeout(() => api("/api/simple/marks", { marks: this.marks }), 500); if (this.o.onMarks) this.o.onMarks(); this.draw(); }
@@ -174,11 +178,11 @@ class DocView {
       this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, s: this.v.s, tx: this.v.tx, ty: this.v.ty }; this.wasPinch = true; return; }
     if (this.ptr.size > 2) return;
     this.start = { ...p, tx: this.v.tx, ty: this.v.ty }; this.moved = false; this.wasPinch = false;
-    const t = VW.tool;
+    const t = this.tool;
     if (t === "pen") { this.snap(); this.cur = { t: "pen", c: VW.color, pts: this.toW(p.x, p.y) }; }
     else if (t === "dim") { const h = this.hitEnd(p.x, p.y); if (h) { this.snap(); this.drag = h; } }
     else if (t === "erase") this.eraseAt(p.x, p.y, true);
-    else if (t === "lit" && VW.rect) this.sel = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+    else if (t === "lit" && this.rectOn) this.sel = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
   }
   move(e) {
     if (!this.ptr.has(e.pointerId)) return; const p = this.pos(e); this.ptr.set(e.pointerId, p);
@@ -188,7 +192,7 @@ class DocView {
     if (this.wasPinch || !this.start) return;
     const dx = p.x - this.start.x, dy = p.y - this.start.y; if (!this.moved && Math.hypot(dx, dy) > 8) this.moved = true;
     if (!this.moved) return;
-    const t = VW.tool;
+    const t = this.tool;
     if (t === "pen" && this.cur) { const n = this.cur.pts.length, [lx, ly] = this.toS(this.cur.pts[n - 2], this.cur.pts[n - 1]); if (Math.hypot(p.x - lx, p.y - ly) >= 3) { this.cur.pts.push(...this.toW(p.x, p.y)); this.draw(); } }
     else if (t === "dim") {
       if (this.drag) this.drag.m[this.drag.e] = this.measurePt(p.x, p.y);
@@ -202,7 +206,7 @@ class DocView {
     if (!this.ptr.has(e.pointerId)) return; const p = this.pos(e); this.ptr.delete(e.pointerId);
     if (this.ptr.size < 2) this.pinch = null;
     if (this.ptr.size > 0 || this.wasPinch) { if (!this.ptr.size) { this.cur = null; this.drag = null; this.loupe = null; this.sel = null; this.draw(); } return; }
-    const t = VW.tool; this.loupe = null;
+    const t = this.tool; this.loupe = null;
     if (this.sel) { const q = this.sel; this.sel = null;
       if (this.moved) { const ax = Math.min(q.x0, q.x1), bx = Math.max(q.x0, q.x1), ay = Math.min(q.y0, q.y1), by = Math.max(q.y0, q.y1);
         const l = this.o.dots().filter((f) => { const [x, y] = this.toS(f.x, f.y); return x >= ax && x <= bx && y >= ay && y <= by; }); this.o.onLightMany(l); this.draw(); return; }
@@ -240,7 +244,7 @@ class DocView {
     if (this.sharp) lay(this.sharp.canvas, this.sharp);
     if (!this.o.page && this.o.geo) { const v2 = this.v, pr = { X: 0, Y: 0, pt(x, y) { this.X = x * v2.s + v2.tx; this.Y = -y * v2.s + v2.ty; return true; } };
       geoRender(c, this.o.geo, pr, this.w, this.h, PREF.simple3d ? "box" : this.fastGeo && !target ? "fast" : "detail", 30000); }
-    if ((!this.o.page || VW.tool === "lit") && this.o.dots) this.drawDots(c);
+    if ((!this.o.page || this.tool === "lit") && this.o.dots) this.drawDots(c);
     this.marks.forEach((m) => this.drawMark(c, m));
     if (this.cur) this.drawMark(c, this.cur);
     if (this.pendA) { const [x, y] = this.toS(...this.pendA); c.strokeStyle = VW.color; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 9, 0, 7); c.moveTo(x - 14, y); c.lineTo(x + 14, y); c.moveTo(x, y - 14); c.lineTo(x, y + 14); c.stroke(); }
@@ -249,11 +253,12 @@ class DocView {
   }
   drawDots(c) {
     const dots = this.o.dots(), r = Math.max(4, Math.min(9, (this.o.nn || 0) * this.v.s * 0.32 || 6)), lab = (this.o.nn || 0) * this.v.s > 34;
-    const test = VW.tool === "lit";
+    const test = this.tool === "lit";
     dots.forEach((f) => { const [x, y] = this.toS(f.x, f.y); if (x < -20 || y < -20 || x > this.w + 20 || y > this.h + 20) return;
-      if (test) { const on = VW.lit.has(f.id), R = Math.max(r, 7);
-        if (on) { c.fillStyle = litGlow(); c.beginPath(); c.arc(x, y, R * 2.1, 0, 7); c.fill(); }
-        c.fillStyle = on ? litColor() : "rgba(120,130,145,.55)"; c.strokeStyle = on ? "#111418" : "#ffffff"; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, R, 0, 7); c.fill(); c.stroke(); }
+      if (test) { const on = litOn(f), sel = VW.lit.has(f.id), R = Math.max(r, 7);        // an = gefüllt in der Lichtfarbe, gewählt aber dunkel = gelber Ring
+        if (on) { c.fillStyle = litGlow(); c.beginPath(); c.arc(x, y, R * 2.1, 0, 7); c.fill(); c.strokeStyle = "rgba(17,20,24,.55)"; c.lineWidth = 1.5; c.stroke(); }      // Hof mit Rand: auch weißes Licht auf weißem Papier bleibt sichtbar
+        c.fillStyle = on ? litColor() : "rgba(120,130,145,.55)"; c.strokeStyle = on ? "#111418" : "#ffffff"; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, R, 0, 7); c.fill(); c.stroke();
+        if (sel && !on) { c.strokeStyle = "#111418"; c.lineWidth = 5; c.beginPath(); c.arc(x, y, R + 3, 0, 7); c.stroke(); c.strokeStyle = "#ffc400"; c.lineWidth = 3; c.beginPath(); c.arc(x, y, R + 3, 0, 7); c.stroke(); } }
       else { c.fillStyle = statusColor(f.status); c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); }
       if (lab && f.fid != null && !this.o.page) { c.fillStyle = THEME.text || "#fff"; c.font = "600 11px system-ui, sans-serif"; c.textAlign = "center"; c.textBaseline = "top"; c.fillText(f.fid, x, y + r + 2); } });
   }
@@ -376,8 +381,10 @@ class View3D {
       c.strokeStyle = col;
       if (PREF.drop !== false) { c.globalAlpha = 0.35; c.lineWidth = 1; line([f.x, f.y, f.z], [f.x, f.y, this.z0]); c.globalAlpha = 1; }
       if (f.dir && PREF.beam !== false) { c.lineWidth = 2; line([f.x, f.y, f.z], [f.x + f.dir[0] * 700, f.y + f.dir[1] * 700, f.z + f.dir[2] * 700]); }
-      if (this.o.lit && this.o.lit(f)) { c.fillStyle = litGlow(); c.beginPath(); c.arc(p[0], p[1], rr * 2.2, 0, 7); c.fill(); }
+      const isOn = this.o.lit && this.o.lit(f);
+      if (isOn) { c.fillStyle = litGlow(); c.beginPath(); c.arc(p[0], p[1], rr * 2.2, 0, 7); c.fill(); }
       c.fillStyle = col; c.beginPath(); c.arc(p[0], p[1], rr, 0, 7); c.fill();
+      if (!isOn && this.o.sel && this.o.sel(f)) { c.strokeStyle = "#ffc400"; c.lineWidth = 2.5; c.beginPath(); c.arc(p[0], p[1], rr + 3, 0, 7); c.stroke(); }
       if (f.fid != null && (few || rr >= 7)) { c.fillStyle = THEME.text || "#fff"; c.font = "600 11px system-ui, sans-serif"; c.textAlign = "center"; c.textBaseline = "bottom"; c.fillText(f.fid, p[0], p[1] - rr - 2); }
       this.hits.push([f, p[0], p[1]]);
     });
@@ -387,12 +394,41 @@ class View3D {
 }
 
 // ---- Fenster
-async function openViewer() {
+// Auswahl gilt für einen Plan: anderer Plan oder andere Lampenzahl → leer
+function litCheck() { const k = planName() + "|" + (U.patch.fixtures || []).length; if (VW.litKey !== k) { VW.litKey = k; VW.lit = new Set(); } }
+// Welt für die Plan-Ansicht: PDF-Seite (Punkte), alte Zeichnung (Bild) oder Lampen-Positionen. Für „Plan ansehen“ und den Plan im Reiter Testen.
+async function planScene(cur, alive) {
+  const plan = U.patch.plan || {};
+  await loadPV();
+  const geo = await loadGeo(cur), dots = () => (PV.data && PV.data.fixtures) || [];
+  let world, page = null, pre = null, useGeo = null;
+  if (plan.pdf || (VW.docs[cur] && VW.docs[cur].bytes)) {
+    try { const d = await loadPdfDoc(cur); if (d) { page = d.page; world = { x: 0, y: 0, w: d.w, h: d.h }; } } catch (e) { toast("Plan-PDF nicht lesbar: " + (e.message || e), true); }
+    if (!alive()) return null;
+  }
+  const doc = VW.docs[cur] || {};
+  if (page && !doc.base && !doc.prev) { const pr = await api("/api/simple/plan_prev", {}); if (pr && pr.data) { const img = new Image(); img.src = pr.data; try { await img.decode(); doc.prev = { img, x0: 0, y0: 0, w: world.w, h: world.h }; doc.prevSaved = true; } catch (e) { /* ohne Vorschau */ } } }
+  if (page) pre = doc.prev || null;
+  else if (plan.bg) { const b = await api("/api/simple/plan_bg", {}); if (b && b.data) { const img = new Image(); img.src = b.data; try { await img.decode(); pre = { img, x0: b.x0, y0: b.y0, w: b.w, h: b.h }; } catch (e) { /* ohne Vorschau */ } } }
+  if (!world && pre) world = { x: pre.x0, y: pre.y0, w: pre.w, h: pre.h };
+  if (!world) { const F = dots(); if (!F.length && !geo) return { empty: true };
+    const xs = F.map((f) => f.x), ys = F.map((f) => f.y);
+    if (geo) { const tr = geo.inst.filter((i) => i.t === "truss"); (tr.length || F.length ? tr : geo.inst).forEach((i) => { for (let c = 0; c < 8; c++) { xs.push(i.box[c * 3]); ys.push(-i.box[c * 3 + 1]); } }); useGeo = geo; }
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), m = Math.max(x1 - x0, y1 - y0, 1) * 0.08;
+    world = { x: x0 - m, y: y0 - m, w: x1 - x0 + 2 * m || 1, h: y1 - y0 + 2 * m || 1 }; }
+  if (!alive()) return null;
+  // erste ganze Zeichnung merken: in dieser Sitzung sofort wieder da, als kleines Bild auch nach dem Neustart
+  const onBase = (L) => { doc.base = L; if (doc.prevSaved) return; doc.prevSaved = true;
+    try { const k = Math.min(1, 1500 / Math.max(L.canvas.width, L.canvas.height)), t = document.createElement("canvas"); t.width = Math.round(L.canvas.width * k); t.height = Math.round(L.canvas.height * k);
+      t.getContext("2d").drawImage(L.canvas, 0, 0, t.width, t.height); api("/api/simple/plan_prev", { data: t.toDataURL("image/jpeg", 0.7) }); } catch (e) { /* nur Komfort */ } };
+  return { world, page, pre, geo, useGeo, doc, dots, onBase, nn: PV.nn, kind: page ? "pdf" : pre ? "bild" : "punkte" };
+}
+async function openViewer(opt = {}) {
   const plan = U.patch.plan || {};
   if (!canView()) return toast("Dieser Plan hat keine Zeichnung und keine Positionen – PDF oder MVR laden", true);
   const pj = await api("/api/simple/projects"), cur = pj.cur, el = $("#viewer");
-  if (VW.litCur !== cur || !U.status.effect) { VW.lit = new Set(); VW.litCur = cur; }      // woanders gestoppt → Auswahl ist leer
-  VW.open = true; VW.cur = cur; VW.tool = "hand"; VW.mode = "2d"; VW.last = null; VW.view = null; VW.v3 = null;
+  litCheck(); if (!opt.keep && !U.status.effect) VW.lit = new Set();      // woanders gestoppt → Auswahl ist leer (außer man kommt aus „Testen“)
+  VW.open = true; VW.cur = cur; VW.tool = opt.tool || "hand"; VW.mode = "2d"; VW.last = null; VW.view = null; VW.v3 = null;
   const has3d = fix3d().length >= 2;
   const tb = (id, icon, label) => `<button data-tool="${id}" aria-label="${label}">${icon}<span>${label}</span></button>`;
   el.innerHTML = `<div class="pvf-head"><button class="icon" id="vwClose" aria-label="Schließen">${ICON.x}</button><b>${esc(planName())}</b><button class="pill" id="vwScale"></button></div>
@@ -407,36 +443,16 @@ async function openViewer() {
         <button class="btn" id="vwUndo" aria-label="Zurück">${VICON.undo}</button><button class="btn" id="vwShare" aria-label="Bild teilen">${ICON.share}</button>${has3d ? `<button class="btn" id="vw3dBtn">${VICON.cube}<span>3D</span></button>` : ""}</div></div>`;
   el.classList.remove("hidden"); document.body.classList.add("noscroll"); litBar(); updateVolKeys();
   $("#vwClose", el).onclick = closeViewer;
-  // Welt: PDF-Seite (Punkte), alte Zeichnung (Bild) oder Lampen-Positionen
-  await loadPV();
-  const geo = await loadGeo(cur);
-  const dots = () => (PV.data && PV.data.fixtures) || [];
-  let world, page = null, pre = null;
   const mr = await api("/api/simple/marks", {});
-  const o = { world: null, page: null, marks: (mr && mr.marks) || [], dots, nn: PV.nn, mm: () => { const s = (U.patch.plan || {}).scale; return s && s.mm > 0 ? s.mm : null; },
+  if (plan.pdf || (VW.docs[cur] && VW.docs[cur].bytes)) $("#vwBusy", el).classList.remove("hidden");
+  const sc = await planScene(cur, () => VW.open && VW.cur === cur);
+  if (!sc) return;
+  if (sc.empty) { closeViewer(); return toast("Keine Positionen im Plan", true); }
+  const { page, pre, doc } = sc;
+  const o = { world: sc.world, page, marks: (mr && mr.marks) || [], dots: sc.dots, nn: sc.nn, mm: () => { const s = (U.patch.plan || {}).scale; return s && s.mm > 0 ? s.mm : null; }, onBase: sc.onBase,
     onMeasure: viewerMeasure, onNote: viewerNote, onLight: viewerLight, onLightMany: viewerLightMany, onDot: (f) => { if (U.check) fixtureSheet(f.id); else toast(`FID ${f.fid ?? "–"} · ${f.model}`); } };
-  if (plan.pdf || (VW.docs[cur] && VW.docs[cur].bytes)) {
-    $("#vwBusy", el).classList.remove("hidden");
-    try { const d = await loadPdfDoc(cur); if (d) { page = d.page; world = { x: 0, y: 0, w: d.w, h: d.h }; } } catch (e) { toast("Plan-PDF nicht lesbar: " + (e.message || e), true); }
-    if (!VW.open || VW.cur !== cur) return;
-  }
-  const doc = VW.docs[cur] || {};
-  if (page && !doc.base && !doc.prev) { const pr = await api("/api/simple/plan_prev", {}); if (pr && pr.data) { const img = new Image(); img.src = pr.data; try { await img.decode(); doc.prev = { img, x0: 0, y0: 0, w: world.w, h: world.h }; doc.prevSaved = true; } catch (e) { /* ohne Vorschau */ } } }
-  if (page) pre = doc.prev || null;
-  else if (plan.bg) { const b = await api("/api/simple/plan_bg", {}); if (b && b.data) { const img = new Image(); img.src = b.data; try { await img.decode(); pre = { img, x0: b.x0, y0: b.y0, w: b.w, h: b.h }; } catch (e) { /* ohne Vorschau */ } } }
-  if (!world && pre) world = { x: pre.x0, y: pre.y0, w: pre.w, h: pre.h };
-  if (!world) { const F = dots(); if (!F.length && !geo) { closeViewer(); return toast("Keine Positionen im Plan", true); }
-    const xs = F.map((f) => f.x), ys = F.map((f) => f.y);
-    if (geo) { const tr = geo.inst.filter((i) => i.t === "truss"); (tr.length || F.length ? tr : geo.inst).forEach((i) => { for (let c = 0; c < 8; c++) { xs.push(i.box[c * 3]); ys.push(-i.box[c * 3 + 1]); } }); o.geo = geo; }
-    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), m = Math.max(x1 - x0, y1 - y0, 1) * 0.08;
-    world = { x: x0 - m, y: y0 - m, w: x1 - x0 + 2 * m || 1, h: y1 - y0 + 2 * m || 1 }; }
-  if (!VW.open || VW.cur !== cur) return;
-  VW.kind = page ? "pdf" : pre ? "bild" : "punkte";
-  o.world = world; o.page = page;
-  // erste ganze Zeichnung merken: in dieser Sitzung sofort wieder da, als kleines Bild auch nach dem Neustart
-  o.onBase = (L) => { doc.base = L; if (doc.prevSaved) return; doc.prevSaved = true;
-    try { const k = Math.min(1, 1500 / Math.max(L.canvas.width, L.canvas.height)), t = document.createElement("canvas"); t.width = Math.round(L.canvas.width * k); t.height = Math.round(L.canvas.height * k);
-      t.getContext("2d").drawImage(L.canvas, 0, 0, t.width, t.height); api("/api/simple/plan_prev", { data: t.toDataURL("image/jpeg", 0.7) }); } catch (e) { /* nur Komfort */ } };
+  if (sc.useGeo) o.geo = sc.useGeo;
+  VW.kind = sc.kind;
   const v = (VW.view = new DocView($("#vwCv", el), o)); v.pre = pre; if (page && doc.base) v.base = doc.base;
   if (!page) $("#vwBusy", el).classList.add("hidden");
   $$("[data-z]", el).forEach((b) => (b.onclick = () => { const z = b.dataset.z; if (VW.mode === "3d") { const t = VW.v3; if (z === "fit") t.preset("iso"); else { t.dist = t.clampD(t.dist * (z === "in" ? 0.7 : 1.4)); t.draw(); } return; }
@@ -458,6 +474,7 @@ function closeViewer() {
   if (v) { clearTimeout(v.tSave); clearTimeout(v.tSharp); if (v.task) v.task.cancel(); api("/api/simple/marks", { marks: v.marks }); }
   VW.open = false; VW.view = null; VW.v3 = null;
   $("#viewer").classList.add("hidden"); $("#viewer").innerHTML = ""; document.body.classList.remove("noscroll"); litBar(); updateVolKeys();
+  if (U.screen === "test") render();
 }
 function scaleLabel() { const p = U.patch.plan || {}, s = p.scale, parts = []; if (s && s.format) parts.push(s.format); parts.push(s && s.mm > 0 ? s.text || "geeicht" : VW.kind === "punkte" && !planIsMvr() ? "Maße unbekannt" : "Maßstab fehlt"); return parts.join(" · "); }
 function viewerUi() {
@@ -542,8 +559,8 @@ function viewer3d(on) {
   VW.mode = on ? "3d" : "2d";
   if (on && !VW.v3) {
     const st = {}; ((PV.data && PV.data.fixtures) || []).forEach((f) => (st[f.id] = f.status));
-    VW.v3 = new View3D($("#vw3d"), { geo: VW.geo[VW.cur] || null, lit: (f) => VW.lit.has(f.id), onMany: viewerLightMany, onSlow: () => { if (VW.slowHint) return; VW.slowHint = true; toast("3D läuft zäh – unter Einstellungen „Einfache 3D-Ansicht“ einschalten oder Ebenen ausblenden"); },
-      fixtures: fix3d(), trusses: ((U.patch.plan || {}).trusses || []).filter((t) => t.x != null), color: (f) => (VW.tool === "lit" ? (VW.lit.has(f.id) ? litColor() : "#7c8794") : statusColor(st[f.id] || "unknown")),
+    VW.v3 = new View3D($("#vw3d"), { geo: VW.geo[VW.cur] || null, lit: (f) => VW.tool === "lit" && litOn(f), sel: (f) => VW.tool === "lit" && VW.lit.has(f.id), onMany: viewerLightMany, onSlow: () => { if (VW.slowHint) return; VW.slowHint = true; toast("3D läuft zäh – unter Einstellungen „Einfache 3D-Ansicht“ einschalten oder Ebenen ausblenden"); },
+      fixtures: fix3d(), trusses: ((U.patch.plan || {}).trusses || []).filter((t) => t.x != null), color: (f) => (VW.tool === "lit" ? (litOn(f) ? litColor() : "#7c8794") : statusColor(st[f.id] || "unknown")),
       onTap: (f) => { if (VW.tool === "lit") return viewerLight(f); if (U.check) fixtureSheet(f.id); else toast(`FID ${f.fid ?? "–"} · ${f.model} · Höhe ${fmtLen(f.z / 1000)}`); },
       onDraw: (t) => { const i = $("#vwInfo"); if (i && VW.mode === "3d" && VW.tool !== "lit") { i.classList.remove("hidden"); const G2 = t.o.geo, n = G2 ? G2.inst.filter((x) => !G2.hidden.has(x.l)).length : 0;
         i.innerHTML = `<span class="muted">Raster ${fmtLen(t.step / 1000)} · Höhe bis ${fmtLen((t.mx[2] - t.z0) / 1000)}${n ? ` · ${n} Objekte${PREF.simple3d ? " als Quader" : ""}` : ""} · ein Finger dreht, zwei schieben und zoomen</span>`; } } });
@@ -552,21 +569,36 @@ function viewer3d(on) {
   viewerUi(); if (on) VW.v3.draw();
 }
 // ---- Licht: Lampen im Plan antippen und anschalten (über DMX auf ihrer Adresse – ohne RDM)
-function viewerLight(f) {
-  if (VW.lit.has(f.id)) VW.lit.delete(f.id); else VW.lit.add(f.id);
-  vib("tick"); viewerLitSend(); viewerUi();
-}
-// Rahmen: alles darin geht an. Leuchtet schon alles im Rahmen, geht es aus.
-function viewerLightMany(l) {
-  if (!l.length) return toast("Keine Lampe im Rahmen");
+const TP = { wrap: null, view: null, key: "", rect: false, loading: false };      // Plan im Reiter Testen (siehe 50_test.js)
+// Welche Lampen leuchten gerade wirklich (aus dem Status der Engine): alle einer „an“-Liste oder die eine im Chaser
+let litFor = null, litIds = null;
+function litOn(f) { const e = U.status.effect; if (!e || e.kind !== "walk") return false;
+  if (!e.all_on) return !!e.fixture && e.fixture.id != null && e.fixture.id === f.id;
+  if (litFor !== e) { litFor = e; litIds = new Set(e.ids || []); } return litIds.has(f.id); }
+function selToggle(f) { if (VW.lit.has(f.id)) VW.lit.delete(f.id); else VW.lit.add(f.id); vib("tick"); }
+// Rahmen: alles darin wird gewählt. Ist schon alles im Rahmen gewählt, wird es abgewählt.
+function selMany(l, verb = ["an", "aus"]) {
+  if (!l.length) { toast("Keine Lampe im Rahmen"); return false; }
   const off = l.every((f) => VW.lit.has(f.id));
   l.forEach((f) => (off ? VW.lit.delete(f.id) : VW.lit.add(f.id)));
-  vib("tick"); toast(`${l.length} ${l.length === 1 ? "Lampe" : "Lampen"} ${off ? "aus" : "an"}`); viewerLitSend(); viewerUi();
+  vib("tick"); toast(`${l.length} ${l.length === 1 ? "Lampe" : "Lampen"} ${off ? verb[1] : verb[0]}`); return true;
+}
+function viewerLight(f) { selToggle(f); viewerLitSend(); viewerUi(); }
+function viewerLightMany(l) { if (selMany(l)) { viewerLitSend(); viewerUi(); } }
+// Status hat sich geändert (Chaser einen Schritt weiter, Lampen an/aus): Punkte neu malen
+function viewerStatus() {
+  if (TP.view && U.screen === "test") TP.view.draw();
+  if (!VW.open) return;
+  if (VW.mode === "3d" && VW.v3) VW.v3.draw(); else if (VW.view) VW.view.draw();
+  const t = $("#vlTxt"); if (t && VW.tool === "lit") { t.textContent = litText(); const n = $("#vlN"); if (n) n.textContent = VW.lit.size; }
 }
 const LITC = [["Weiß", "#ffffff"], ["Warmweiß", "#ffb060"], ["Rot", "#ff2a1f"], ["Orange", "#ff7a00"], ["Gelb", "#ffd21f"], ["Grün", "#22d45a"], ["Cyan", "#19d3e6"], ["Blau", "#2f5bff"], ["Violett", "#8a3dff"], ["Magenta", "#ff2fd0"]];
 const LITSPEED = [[3, "Langsam"], [1.5, "Mittel"], [0.6, "Schnell"]];
 const light = () => PREF.light || (PREF.light = { color: "#ffffff", color2: "#2f6bff", level: 100, pulse: "", speed: 1.5, hard: false });
 const litColor = () => light().color;
+const lightParams = () => { const L = light(); return { color: L.color, level: Math.round(255 * (L.level || 100) / 100), pulse: L.pulse || "", color2: L.color2, period: L.speed || 1.5, hard: !!L.hard }; };
+function litText() { const n = VW.lit.size, e = U.status.effect, on = !!(e && e.kind === "walk" && e.all_on), L = light();
+  return `${n === 1 ? "Lampe" : "Lampen"} ${on || !n ? "an" : e ? "gewählt · Chaser läuft" : "gewählt · aus"} · ${VW.rect ? "Rahmen ziehen, zwei Finger schieben" : "antippen schaltet"}${L.pulse ? " · pulsiert" : ""}${sacnOn() ? " · sACN" : ""}`; }
 const litGlow = () => { const c = light().color; return `rgba(${parseInt(c.slice(1, 3), 16)},${parseInt(c.slice(3, 5), 16)},${parseInt(c.slice(5, 7), 16)},.3)`; };
 function hueHex(h) { const f = (n) => { const k = (n + h / 60) % 6; return Math.round(255 * (1 - Math.max(0, Math.min(k, 4 - k, 1)))).toString(16).padStart(2, "0"); }; return "#" + f(5) + f(3) + f(1); }
 function hexHue(hex) { const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16), mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; if (!d) return 0;
@@ -576,9 +608,9 @@ function drawSel(c, q) { const x = Math.min(q.x0, q.x1), y = Math.min(q.y0, q.y1
 function viewerLitSend() {
   clearTimeout(VW.tLit);
   VW.tLit = setTimeout(async () => {
-    const ids = [...VW.lit], L = light();
+    const ids = [...VW.lit];
     if (!ids.length) return api("/api/simple/stop", {});
-    const r = await api("/api/simple/walk", { ids, all_on: true, interval: 0, title: "Im Plan angeschaltet", color: L.color, level: Math.round(255 * (L.level || 100) / 100), pulse: L.pulse || "", color2: L.color2, period: L.speed || 1.5, hard: !!L.hard });
+    const r = await api("/api/simple/walk", { ids, all_on: true, interval: 0, title: "Im Plan angeschaltet", ...lightParams() });
     if (r && r.ok === false) toast(r.error || "Lampen lassen sich nicht anschalten", true);
     else if (r && r.count < ids.length) toast(`${ids.length - r.count} gewählte Lampen haben keine Adresse im Plan`, true);
   }, 80);
@@ -587,17 +619,17 @@ function viewerLitInfo() {
   const el = $("#vwInfo"); if (!el) return; el.classList.remove("hidden"); el.classList.add("lit");
   const n = VW.lit.size, L = light(), all = (PV.data && PV.data.fixtures) || [];
   const sw = L.pulse === "color" ? `linear-gradient(90deg, ${L.color} 50%, ${L.color2} 50%)` : L.pulse === "dim" ? `linear-gradient(90deg, ${L.color} 50%, #1b1f24 50%)` : L.color;
-  el.innerHTML = `<div class="vl-top"><b class="vw-len">${n}</b><span class="muted">${n === 1 ? "Lampe an" : "Lampen an"} · ${VW.rect ? "Rahmen ziehen, zwei Finger schieben" : "antippen schaltet"}${L.pulse ? " · pulsiert" : ""}${sacnOn() ? " · sACN" : ""}</span></div>
+  el.innerHTML = `<div class="vl-top"><b class="vw-len" id="vlN">${n}</b><span class="muted" id="vlTxt">${litText()}</span></div>
     <div class="vl-row"><button class="act ${VW.rect ? "sel" : ""}" id="vlRect" aria-pressed="${VW.rect ? "true" : "false"}">${VICON.frame}<span>Rahmen</span></button>
     <button class="act" id="vlCol"><i class="vl-sw" style="background:${sw}"></i><span>Farbe</span></button>
     <button class="act" id="vlAll">Alle an</button><button class="act ${n ? "amber" : ""}" id="vlOff">Alle aus</button></div>`;
   $("#vlRect", el).onclick = () => { VW.rect = !VW.rect; viewerUi(); };
-  $("#vlCol", el).onclick = lightSheet;
+  $("#vlCol", el).onclick = () => lightSheet(() => { viewerLitSend(); viewerUi(); }, () => VW.lit.size > 0);
   $("#vlAll", el).onclick = () => { VW.lit = new Set(all.map((f) => f.id)); viewerLitSend(); viewerUi(); };
   $("#vlOff", el).onclick = () => { VW.lit = new Set(); viewerLitSend(); viewerUi(); };
 }
 // Farbe, Helligkeit und Pulsieren für die im Plan angeschalteten Lampen – wirkt sofort
-function lightSheet() {
+function lightSheet(onChange, active) {
   const L = light();
   const sws = (key, cur) => `<div class="colors five">${LITC.map(([n, c]) => `<button class="color ${cur.toLowerCase() === c ? "sel" : ""}" data-${key}="${c}" style="background:${c}" aria-label="${n}"></button>`).join("")}</div>
     <input type="range" class="slider hue" data-hue="${key}" min="0" max="359" value="${hexHue(cur)}" aria-label="Eigene Farbe">`;
@@ -609,13 +641,13 @@ function lightSheet() {
     ${L.pulse === "color" ? `<div class="label">Zweite Farbe</div>${sws("c2", L.color2)}` : ""}
     ${L.pulse ? `<div class="label">Tempo</div>${seg("sp", LITSPEED, L.speed)}<div class="label">Wechsel</div>${seg("hd", [["0", "Weich"], ["1", "Hart"]], L.hard ? "1" : "0")}
       ${L.pulse === "color" ? `<p class="muted small">Bei Lampen mit Farbrad besser „Hart“ – weich fährt das Rad durch die Farben dazwischen.</p>` : ""}` : ""}
-    <p class="muted small">${VW.lit.size ? "Wirkt sofort auf die angeschalteten Lampen." : "Noch keine Lampe an – die Einstellung gilt für die nächsten."} Lampen ohne Farbmischung leuchten einfach in ihrer Farbe.</p>
+    <p class="muted small">${active() ? "Wirkt sofort auf die Lampen, die gerade an sind." : "Noch keine Lampe an – die Einstellung gilt für die nächsten."} Lampen ohne Farbmischung leuchten einfach in ihrer Farbe.</p>
     <button class="big amber" id="lsOk">Fertig</button>`, (b) => {
-    const done = (re) => { savePref(); viewerLitSend(); viewerUi(); if (re) { const y = $("#sheetIn").scrollTop; paint(); $("#sheetIn").scrollTop = y; } };
+    const done = (re) => { savePref(); onChange(); if (re) { const y = $("#sheetIn").scrollTop; paint(); $("#sheetIn").scrollTop = y; } };
     $$("[data-c1]", b).forEach((x) => (x.onclick = () => { L.color = x.dataset.c1; done(true); }));
     $$("[data-c2]", b).forEach((x) => (x.onclick = () => { L.color2 = x.dataset.c2; done(true); }));
-    $$("[data-hue]", b).forEach((x) => { x.oninput = () => { L[x.dataset.hue === "c1" ? "color" : "color2"] = hueHex(+x.value); $$(`[data-${x.dataset.hue}]`, b).forEach((q) => q.classList.remove("sel")); savePref(); viewerLitSend(); viewerUi(); }; });
-    $("#lsLevel", b).oninput = (e) => { L.level = +e.target.value; $("#lsLv", b).textContent = L.level + " %"; savePref(); viewerLitSend(); };
+    $$("[data-hue]", b).forEach((x) => { x.oninput = () => { L[x.dataset.hue === "c1" ? "color" : "color2"] = hueHex(+x.value); $$(`[data-${x.dataset.hue}]`, b).forEach((q) => q.classList.remove("sel")); savePref(); onChange(); }; });
+    $("#lsLevel", b).oninput = (e) => { L.level = +e.target.value; $("#lsLv", b).textContent = L.level + " %"; savePref(); onChange(); };
     $$("[data-pu]", b).forEach((x) => (x.onclick = () => { L.pulse = x.dataset.pu; done(true); }));
     $$("[data-sp]", b).forEach((x) => (x.onclick = () => { L.speed = +x.dataset.sp; done(true); }));
     $$("[data-hd]", b).forEach((x) => (x.onclick = () => { L.hard = x.dataset.hd === "1"; done(true); }));
