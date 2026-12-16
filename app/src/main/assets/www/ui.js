@@ -255,6 +255,7 @@ async function planSheet() {
     ${window.DEMO_CSV ? '<button class="big dark" id="pDemo">Beispiel: Messestand</button>' : ""}
     ${others.length ? `<h3>Gespeicherte Pläne</h3>${others.map((p) => `<div class="prow"><button class="rowbtn" data-open="${p.id}"><b>${esc(p.name)}</b><small>${p.count} Lampen · ${fmtDate(p.updated)}</small></button>
       <button class="mini" data-del="${p.id}" aria-label="${esc(p.name)} löschen">${ICON.x}</button></div>`).join("")}` : ""}
+    ${cur ? `<button class="btn wide" id="pStock">${ICON.list} Lampenliste: Typen, Anzahl, Modus</button>` : ""}
     ${cur ? `<div class="two"><button class="btn" id="pCsv">${ICON.share} Als CSV teilen</button><button class="btn" id="pClose">Ohne Plan</button></div>` : ""}
     <p class="muted small">PDF: Lichtplan mit Beschriftung je Lampe (Typ, Universum/Adresse wie 1/121, FID). CSV: Spalten FID; Lampe; Mode; Adresse (z. B. 1.121); Kanäle. Jeder geladene Plan bleibt gespeichert – so lassen sich Stände zu Hause vorbereiten.</p>`, (b) => {
     $("#pFile", b).onclick = () => { closeSheet(); $("#file").click(); };
@@ -270,6 +271,7 @@ async function planSheet() {
       if (!(await ask("Plan löschen?", `„${esc(p.name)}“ mit ${p.count} Lampen wird vom Handy gelöscht.`, "Löschen", "Behalten", true))) return planSheet();
       await api("/api/simple/project_delete", { id: p.id }); planSheet();
     }));
+    const sk = $("#pStock", b); if (sk) sk.onclick = () => { closeSheet(); go("stock"); };
     const rn = $("#pRen", b); if (rn) rn.onclick = () => renameSheet(cur);
     const cs = $("#pCsv", b); if (cs) cs.onclick = async () => {
       const t = await (await fetch("/api/patch/export.csv")).text();
@@ -1146,6 +1148,7 @@ SCREENS.tools = () => {
   const row = (go, icon, title, sub) => `<button class="trow" data-go="${go}"><span class="tricon">${icon}</span><span class="ttext"><b>${title}</b><small>${sub}</small></span>${ICON.next}</button>`;
   return header("Werkzeuge") + `<div class="card tlist">
       ${row("devices", ICON.lamp, "Lampen", `${liveDevs().length} per RDM · Details, Temperatur, Stunden`)}
+      ${row("stock", ICON.list, "Lampenliste", (U.patch.fixtures || []).length ? `Typen, Anzahl und Modus aus dem Plan` : "Erst einen Plan laden")}
       ${row("dmx", ICON.sliders, "DMX-Kanäle", "Einzelne Kanäle setzen und ansehen")}
       ${row("abbau", ICON.box, "Abbau", "Lampen fürs Lager zurücksetzen")}
       ${row("conn", ICON.wifi, "Verbindung", realNodes().length ? `${nodeText()}` : "Hilfe, wenn der Node fehlt")}</div>
@@ -1158,6 +1161,40 @@ SCREENS.tools = () => {
 BIND.tools = (el) => { const u = $("#tUpd", el); if (u) u.onclick = () => checkUpdate(true); };
 function appVersion() { try { return UPD ? JSON.parse(UPD.info()).version : NET_VERSION(); } catch (e) { return "?"; } }
 function NET_VERSION() { try { return window.NativeUdp ? window.NativeUdp.version() : "Browser"; } catch (e) { return "?"; } }
+
+// ------------------------------------------------------------ Lampenliste aus dem Plan: Typen, Anzahl, Modus / Kanalzahl
+function stockList() {
+  const g = {};
+  (U.patch.fixtures || []).forEach((f) => {
+    const t = (g[f.model || "Ohne Typ"] ||= { model: f.model || "Ohne Typ", n: 0, modes: {}, unis: new Set() });
+    t.n++; if (f.universe != null) t.unis.add(f.universe);
+    const k = `${f.mode || ""}|${f.footprint || ""}`;
+    (t.modes[k] ||= { mode: f.mode || "", ch: f.footprint || null, n: 0 }).n++;
+  });
+  return Object.values(g).sort((a, b) => b.n - a.n || a.model.localeCompare(b.model))
+    .map((t) => ({ ...t, modes: Object.values(t.modes).sort((a, b) => b.n - a.n), unis: [...t.unis].sort((a, b) => a - b) }));
+}
+const modeTxt = (m) => [m.mode, m.ch ? `${m.ch} Kanäle` : (m.mode ? "" : "Kanalzahl unbekannt")].filter(Boolean).join(" · ");
+function stockText(L) {
+  const total = L.reduce((a, t) => a + t.n, 0);
+  return [`Lampenliste – ${planName()} (${total} Lampen)`, ""].concat(L.map((t) =>
+    `${t.n}× ${t.model}\n` + t.modes.map((m) => `   ${m.n}× ${modeTxt(m)}`).join("\n"))).join("\n");
+}
+SCREENS.stock = () => {
+  const L = stockList(), total = L.reduce((a, t) => a + t.n, 0);
+  if (!total) return header("Lampenliste") + `<div class="card"><p class="muted">Kein Plan geladen.</p></div><button class="big amber" id="kPlan">Plan laden</button>`;
+  const ch = L.reduce((a, t) => a + t.modes.reduce((b, m) => b + (m.ch || 0) * m.n, 0), 0);
+  return header("Lampenliste", `<span class="count">${total}</span>`) + `
+    <p class="muted">${L.length} Typen · ${total} Lampen · ${ch} DMX-Kanäle</p>
+    ${L.map((t) => `<div class="card stock"><div class="sthead"><b class="stn">${t.n}×</b><span class="stm">${esc(t.model)}</span></div>
+      ${t.modes.map((m) => `<div class="srow"><span class="slabel grow">${esc(modeTxt(m))}</span><span class="sval val"><b>${m.n}×</b></span></div>`).join("")}
+      ${t.unis.length ? `<div class="muted small">Universum ${t.unis.map((u) => uNum(u)).join(", ")}</div>` : ""}</div>`).join("")}
+    <button class="btn wide" id="kShare">${ICON.share} Als Text teilen</button>`;
+};
+BIND.stock = (el) => {
+  const pl = $("#kPlan", el); if (pl) pl.onclick = planSheet;
+  const sh = $("#kShare", el); if (sh) sh.onclick = () => shareFile("Lampenliste.txt", enc8(stockText(stockList())), "text/plain", "Lampenliste");
+};
 
 // ------------------------------------------------------------ Lampen (RDM) – Liste nach Typ
 SCREENS.devices = () => {

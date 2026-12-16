@@ -269,3 +269,7 @@ pre.lic { white-space: pre-wrap; font-size: 12px; color: var(--soft); max-height
 .close { position: absolute; right: 14px; top: 14px; }
 .toast { position: fixed; left: 16px; right: 16px; top: 16px; max-width: 508px; margin: 0 auto; z-index: 70; background: var(--toast); color: #f3f4f6; border-radius: 14px; padding: 14px 16px; font-size: 15px; font-weight: 600; box-shadow: var(--shadow); }
 .toast.bad { background: #7a1f18; border: 2px solid var(--red); }
+
+.card.stock { display: flex; flex-direction: column; gap: 6px; }
+.sthead { display: flex; align-items: baseline; gap: 10px; }
+.stn { font-size: 22px; } .stm { font-weight: 600; font-size: 17px; overflow-wrap: anywhere; }

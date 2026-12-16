@@ -15,6 +15,7 @@ async function planSheet() {
     ${window.DEMO_CSV ? '<button class="big dark" id="pDemo">Beispiel: Messestand</button>' : ""}
     ${others.length ? `<h3>Gespeicherte Pläne</h3>${others.map((p) => `<div class="prow"><button class="rowbtn" data-open="${p.id}"><b>${esc(p.name)}</b><small>${p.count} Lampen · ${fmtDate(p.updated)}</small></button>
       <button class="mini" data-del="${p.id}" aria-label="${esc(p.name)} löschen">${ICON.x}</button></div>`).join("")}` : ""}
+    ${cur ? `<button class="btn wide" id="pStock">${ICON.list} Lampenliste: Typen, Anzahl, Modus</button>` : ""}
     ${cur ? `<div class="two"><button class="btn" id="pCsv">${ICON.share} Als CSV teilen</button><button class="btn" id="pClose">Ohne Plan</button></div>` : ""}
     <p class="muted small">PDF: Lichtplan mit Beschriftung je Lampe (Typ, Universum/Adresse wie 1/121, FID). CSV: Spalten FID; Lampe; Mode; Adresse (z. B. 1.121); Kanäle. Jeder geladene Plan bleibt gespeichert – so lassen sich Stände zu Hause vorbereiten.</p>`, (b) => {
     $("#pFile", b).onclick = () => { closeSheet(); $("#file").click(); };
@@ -30,6 +31,7 @@ async function planSheet() {
       if (!(await ask("Plan löschen?", `„${esc(p.name)}“ mit ${p.count} Lampen wird vom Handy gelöscht.`, "Löschen", "Behalten", true))) return planSheet();
       await api("/api/simple/project_delete", { id: p.id }); planSheet();
     }));
+    const sk = $("#pStock", b); if (sk) sk.onclick = () => { closeSheet(); go("stock"); };
     const rn = $("#pRen", b); if (rn) rn.onclick = () => renameSheet(cur);
     const cs = $("#pCsv", b); if (cs) cs.onclick = async () => {
       const t = await (await fetch("/api/patch/export.csv")).text();
