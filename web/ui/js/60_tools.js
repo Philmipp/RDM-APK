@@ -243,6 +243,7 @@ SCREENS.settings = () => {
     ${tog("sVib", PREF.vibrate, "Vibration", "kurz bei Erfolg, doppelt bei Fehlern")}
     ${tog("sVol", PREF.volkeys, "Lautstärketasten zum Weiterschalten", "beim Adressieren, in der Sichtprüfung und im Chaser von Hand")}
     ${tog("sLive", PREF.live, "Live-Prüfen", "sucht im Prüfen-Bildschirm laufend nach Lampen")}
+    ${tog("s3d", PREF.simple3d, "Einfache 3D-Ansicht", "Traversen und Objekte aus dem MVR nur als Quader – für schwache Geräte und große Pläne")}
     <div class="label">Netz</div>
     <div class="card list"><div class="srow"><span class="slabel">Broadcast</span><button class="valbtn" id="sBc">${esc(s.broadcast === "auto" || !s.broadcast ? "automatisch (WLAN)" : s.broadcast)} ✎</button></div></div>
     <div class="label">RDM-Wartezeit je Anfrage</div>${seg("rt", [[1, "1 s"], [1.5, "1,5 s"], [3, "3 s"]], s.rdm_timeout)}
@@ -255,6 +256,7 @@ BIND.settings = (el) => {
   $("#sVib", el).onchange = (e) => { PREF.vibrate = e.target.checked; savePref(); vib("ok"); };
   $("#sVol", el).onchange = (e) => { PREF.volkeys = e.target.checked; savePref(); };
   $("#sLive", el).onchange = (e) => { PREF.live = e.target.checked; savePref(); };
+  $("#s3d", el).onchange = (e) => { PREF.simple3d = e.target.checked; savePref(); };
   $$("[data-rt]", el).forEach((b) => (b.onclick = () => set({ rdm_timeout: +b.dataset.rt })));
   $$("[data-dw]", el).forEach((b) => (b.onclick = () => set({ discovery_wait: +b.dataset.dw })));
   $("#sCk", el).onchange = (e) => set({ rdm_include_checksum: e.target.checked });

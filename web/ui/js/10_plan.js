@@ -80,7 +80,7 @@ async function loadPlanFile(file) {
     const r = await api("/api/simple/import_mvr", { name: file.name.replace(/\.mvr$/i, ""), data: b64u8(new Uint8Array(await file.arrayBuffer())), universe_offset: -1 });
     closeSheet();
     if (r.ok === false) return toast(r.error || "MVR nicht lesbar", true);
-    toast(`Plan geladen: ${r.count} Lampen${r.gdtf ? `, ${r.gdtf} GDTF-Profile` : ""}`); return planChanged();
+    toast(`Plan geladen: ${r.count} Lampen${r.gdtf ? `, ${r.gdtf} GDTF-Profile` : ""}${r.geo && r.geo.objects ? `, ${r.geo.objects} 3D-Objekte` : ""}`); return planChanged();
   }
   const text = await file.text();
   if (/^PK/.test(text)) return toast("Diese Datei ist kein CSV – bitte als CSV (Trennzeichen ;) speichern", true);

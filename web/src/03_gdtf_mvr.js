@@ -139,7 +139,9 @@ async function parseMvr(u8, uoff = -1) {
   const doc = new DOMParser().parseFromString(await z.text(z.find("GeneralSceneDescription.xml") || "GeneralSceneDescription.xml"), "application/xml");
   const root = doc.documentElement, classes = {};
   [...root.getElementsByTagName("Class")].forEach((c) => (classes[c.getAttribute("uuid")] = c.getAttribute("name") || ""));
-  const profiles = {}, errors = [], fixtures = [], trusses = [];
+  const profiles = {}, errors = [], fixtures = [], trusses = [], inst = [], symdefs = {};
+  [...root.getElementsByTagName("Symdef")].forEach((sd) => (symdefs[sd.getAttribute("uuid")] = sd));
+  const KIND = { Truss: "truss", SceneObject: "obj", VideoScreen: "screen", Projector: "obj", Support: "obj" };
   async function gdtfFor(spec) {
     if (!spec) return null;
     if (spec in profiles) return profiles[spec];
@@ -151,6 +153,16 @@ async function parseMvr(u8, uoff = -1) {
   }
   const txt = (el, t) => { const c = kid(el, t); return c && c.textContent ? c.textContent.trim() : ""; };
   const POWER = /circuit|power|strom|dimmer|abgang|phase|distro/i, LINE = /dmx.?line|data|linie|universe.?name|port/i;
+  // Geometrien eines Objekts: Dateien direkt oder über Symbole (Symdef), jeweils mit eigener Lage
+  function geoms(el, mat, t, n, l, depth) {
+    for (const g of [...el.children]) {
+      if (g.tagName === "Geometry3D") { const file = g.getAttribute("fileName"); if (file) inst.push({ file, m: mvrCompose(mat, mvrMatrix(txt(g, "Matrix"))), t, n, l }); }
+      else if (g.tagName === "Symbol" && depth < 6) { const sd = symdefs[g.getAttribute("symdef")]; if (sd) geoms(kid(sd, "ChildList") || sd, mvrCompose(mat, mvrMatrix(txt(g, "Matrix"))), t, n, l, depth + 1); }
+    }
+  }
+  // Vectorworks exportiert Traversen oft als normales Objekt: am Namen oder an der Ebene erkennen
+  const RX_TRUSS = /^(FD|HD|XD|SD|GP|F|H)\s?\d{2}\b|truss|travers/i, RX_SCREEN = /leinwand|screen|led.?wand|videowall/i;
+  const kindOf = (tag, name, layer) => tag === "Truss" || RX_TRUSS.test(name) || /travers|truss/i.test(layer) ? "truss" : tag === "VideoScreen" || RX_SCREEN.test(name) ? "screen" : "obj";
   async function walk(el, mat, layer, group) {
     for (const ch of [...el.children]) {
       const tag = ch.tagName;
@@ -171,10 +183,13 @@ async function parseMvr(u8, uoff = -1) {
           layer: group || layer, power: Object.entries(ud).find(([k]) => POWER.test(k))?.[1] || "", line: Object.entries(ud).find(([k]) => LINE.test(k))?.[1] || "",
           notes: classes[txt(ch, "Classing")] || "", extra: { ...ud, ...(fidTxt ? { FixtureID: fidTxt } : {}), ...(addrs.length ? {} : { Patch: "nicht gepatcht" }) }, _profile: p ? p.id : null });
       } else if (tag === "Truss") trusses.push({ name: ch.getAttribute("name") || "", x: Math.round(m[1][0]), y: Math.round(m[1][1]), z: Math.round(m[1][2]) });
+      if (KIND[tag]) { const gs = kid(ch, "Geometries"), nm = ch.getAttribute("name") || ""; if (gs) geoms(gs, m, kindOf(tag, nm, layer), nm, layer, 0); }
       const cl = kid(ch, "ChildList");
       if (cl) await walk(cl, m, layer, tag === "GroupObject" && ch.getAttribute("name") ? ch.getAttribute("name") : group);
     }
   }
   for (const lay of [...root.getElementsByTagName("Layer")]) { const cl = kid(lay, "ChildList"); if (cl) await walk(cl, mvrMatrix(txt(lay, "Matrix")), lay.getAttribute("name") || "", ""); }
-  return { fixtures, profiles: Object.values(profiles).filter(Boolean), trusses, errors, version: `${root.getAttribute("verMajor")}.${root.getAttribute("verMinor")}` };
+  let g3 = { geo: null, stats: { objects: 0, trusses: 0, models: 0, edges: 0 }, errors: [] };
+  if (inst.length) { try { g3 = await mvrGeometry(z, inst); } catch (e) { errors.push("3D-Modelle: " + e.message); } }
+  return { fixtures, profiles: Object.values(profiles).filter(Boolean), trusses, errors, geo: g3.geo, geoStats: g3.stats, version: `${root.getAttribute("verMajor")}.${root.getAttribute("verMinor")}` };
 }

@@ -158,6 +158,7 @@ function projAPI(a, b) {
     const old = STORE.get("proj_" + b.id), nPdf = (old && old.plan && old.plan.pdf && old.plan.pdf.n) || 0;
     for (let i = 0; i < nPdf; i++) STORE.set(`pdf_${b.id}_${i}`, null);
     STORE.set("marks_" + b.id, null); STORE.set("prev_" + b.id, null);
+    const nGeo = (old && old.plan && old.plan.geo && old.plan.geo.n) || 0; for (let i = 0; i < nGeo; i++) STORE.set(`geo_${b.id}_${i}`, null);
     PROJ.list = PROJ.list.filter((p) => p.id !== b.id); STORE.set("proj_" + b.id, null); STORE.set("bg_" + b.id, null);
     if (PROJ.cur === b.id) { PROJ.cur = null; projLoad({ model_slots: st.patch.model_slots, model_presets: st.patch.model_presets }); }
     projIndex(); return { ok: true };
@@ -173,6 +174,11 @@ function projAPI(a, b) {
   }
   // Plan ohne Lampen (PDF ohne DMX-Adressen): nur zum Ansehen, Messen, Markieren
   if (a === "new_empty") { projStore(); st.patch.fixtures = []; st.patch.plan = {}; projNew(b.name || "Plan"); return { ok: true, project: PROJ.cur }; }
+  if (a === "plan_geo") {
+    if (!PROJ.cur || !st.patch.plan.geo) return { ok: true, data: "" };
+    if (GEO_MEM && GEO_MEM.id === PROJ.cur) return { ok: true, data: GEO_MEM.str };
+    return { ok: true, data: bigGet("geo_" + PROJ.cur, st.patch.plan.geo.n) };
+  }
   if (a === "plan_pdf" || a === "plan_scale" || a === "marks" || a === "plan_prev") {
     if (!PROJ.cur) return [400, { ok: false, error: "Kein Plan geladen" }];
     // kleines Vorschaubild der ganzen Seite: ist beim Öffnen sofort da, bis das PDF scharf gezeichnet ist
@@ -196,6 +202,15 @@ function projAPI(a, b) {
   }
   return null;
 }
+// große Texte in Stücken ablegen (3D-Modelle eines MVR); 0 = passte nicht in den Speicher, dann bleibt es bis zum Schließen im Arbeitsspeicher
+let GEO_MEM = null;
+function bigSet(prefix, str) {
+  const CH = 700000, n = Math.ceil(str.length / CH);
+  for (let i = 0; i < n; i++) { const part = str.slice(i * CH, (i + 1) * CH); STORE.set(`${prefix}_${i}`, part);
+    if ((STORE.get(`${prefix}_${i}`) || "").length !== part.length) { for (let k = 0; k <= i; k++) STORE.set(`${prefix}_${k}`, null); return 0; } }
+  return n;
+}
+function bigGet(prefix, n) { let s = ""; for (let i = 0; i < n; i++) { const p = STORE.get(`${prefix}_${i}`); if (!p) return ""; s += p; } return s; }
 // alter Plan aus früheren Versionen -> als ersten Plan übernehmen
 if (!PROJ.list.length && st.patch.fixtures.length) {
   const id = "p" + Date.now().toString(36), name = st.patch.plan.source || "Plan";
@@ -243,7 +258,10 @@ async function simpleAPI(a, b) {
     projStore();
     const r = await importMvr({ ...b, replace: true });
     if (Array.isArray(r)) return r;
-    projNew(b.name || "MVR"); return { ...r, project: PROJ.cur };
+    projNew(b.name || "MVR");
+    const geo = r._geo; delete r._geo;
+    if (geo) { const str = JSON.stringify(geo), n = bigSet("geo_" + PROJ.cur, str); GEO_MEM = { id: PROJ.cur, str }; st.patch.plan.geo = { n, objects: r.geo.objects, trusses: r.geo.trusses, edges: r.geo.edges, v: Date.now() }; savePatch(); }
+    return { ...r, project: PROJ.cur };
   }
   if (a === "plan_source") { st.patch.plan = { ...(st.patch.plan || {}), source: String(b.source || "").slice(0, 60) }; const e = PROJ.list.find((p) => p.id === PROJ.cur); if (e) { e.name = st.patch.plan.source; projIndex(); } savePatch(); return { ok: true }; }
   if (a === "plan_clear") return projAPI("project_close", b);

@@ -35,7 +35,7 @@ const NAPP = window.NativeApp || null;
 const UPD = window.NativeUpdate || null;
 
 // ------------------------------------------------------------ Einstellungen der Oberfläche
-const PREF = (() => { try { return { theme: "auto", vibrate: true, volkeys: true, live: true, ...JSON.parse(localStorage.getItem("rdm.ui") || "{}") }; } catch (e) { return { theme: "auto", vibrate: true, volkeys: true, live: true }; } })();
+const PREF = (() => { try { return { theme: "auto", vibrate: true, volkeys: true, live: true, simple3d: false, ...JSON.parse(localStorage.getItem("rdm.ui") || "{}") }; } catch (e) { return { theme: "auto", vibrate: true, volkeys: true, live: true }; } })();
 function savePref() { try { localStorage.setItem("rdm.ui", JSON.stringify(PREF)); } catch (e) { /* egal */ } }
 
 const U = {
@@ -321,7 +321,7 @@ async function loadPlanFile(file) {
     const r = await api("/api/simple/import_mvr", { name: file.name.replace(/\.mvr$/i, ""), data: b64u8(new Uint8Array(await file.arrayBuffer())), universe_offset: -1 });
     closeSheet();
     if (r.ok === false) return toast(r.error || "MVR nicht lesbar", true);
-    toast(`Plan geladen: ${r.count} Lampen${r.gdtf ? `, ${r.gdtf} GDTF-Profile` : ""}`); return planChanged();
+    toast(`Plan geladen: ${r.count} Lampen${r.gdtf ? `, ${r.gdtf} GDTF-Profile` : ""}${r.geo && r.geo.objects ? `, ${r.geo.objects} 3D-Objekte` : ""}`); return planChanged();
   }
   const text = await file.text();
   if (/^PK/.test(text)) return toast("Diese Datei ist kein CSV – bitte als CSV (Trennzeichen ;) speichern", true);
@@ -622,7 +622,7 @@ function planFullClose() {
 }
 
 // ------------------------------------------------------------ Plan ansehen: Zeichnung groß, Maß nehmen, markieren, 3D (MVR)
-const VW = { open: false, cur: null, view: null, v3: null, mode: "2d", tool: "hand", color: "#e5484d", docs: {}, kind: "", last: null };
+const VW = { open: false, cur: null, view: null, v3: null, mode: "2d", tool: "hand", color: "#e5484d", docs: {}, geo: {}, kind: "", last: null };
 const VW_COLORS = ["#e5484d", "#2f7df6", "#1f9d55", "#f59f00"];
 const VICON = {
   hand: svg('<path d="M8 12V5.5a1.5 1.5 0 013 0V11m0-1V4.5a1.5 1.5 0 013 0V11m0-4.5a1.5 1.5 0 013 0V14a7 7 0 01-7 7h-1a6 6 0 01-5-2.7L3.5 14a1.5 1.5 0 012.6-1.5L8 15"/>', 22, 2),
@@ -667,6 +667,54 @@ async function loadPdfDoc(cur) {
   return d;
 }
 
+// ---- 3D-Objekte aus dem MVR (Traversen, Bühne, Gebäude): laden und zeichnen
+async function loadGeo(cur) {
+  if (cur in VW.geo) return VW.geo[cur];
+  if (!(U.patch.plan || {}).geo) return (VW.geo[cur] = null);
+  let g = null;
+  try { const r = await api("/api/simple/plan_geo", {}); if (r && r.data) g = JSON.parse(r.data); } catch (e) { g = null; }
+  if (!g) return (VW.geo[cur] = null);
+  const meshes = g.meshes.map((m) => { const v = u8b64(m.v), e = u8b64(m.e);
+    return { bb: m.bb, v: new Float32Array(v.buffer, 0, v.length >> 2), e: m.w === 16 ? new Uint16Array(e.buffer, 0, e.length >> 1) : new Uint32Array(e.buffer, 0, e.length >> 2) }; });
+  const inst = g.inst.map((i) => { const M = i.m, mesh = meshes[i.k], bb = mesh.bb, box = new Float32Array(24);
+    for (let c = 0; c < 8; c++) { const x = c & 1 ? bb[3] : bb[0], y = c & 2 ? bb[4] : bb[1], z = c & 4 ? bb[5] : bb[2];
+      box[c * 3] = M[9] + x * M[0] + y * M[3] + z * M[6]; box[c * 3 + 1] = M[10] + x * M[1] + y * M[4] + z * M[7]; box[c * 3 + 2] = M[11] + x * M[2] + y * M[5] + z * M[8]; }
+    return { mesh, M, t: i.t, n: i.n, l: i.l, box, sb: new Float32Array(16), size: 0 }; });
+  let hidden = []; try { hidden = JSON.parse(localStorage.getItem("rdm.layers." + cur) || "[]"); } catch (e) { hidden = []; }
+  return (VW.geo[cur] = { layers: g.layers || [""], meshes, inst, hidden: new Set(hidden.map((n) => (g.layers || []).indexOf(n)).filter((i) => i >= 0)) });
+}
+const BOX_E = [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7];
+let GEO_SX = new Float32Array(4096), GEO_SY = new Float32Array(4096);
+// pr.pt(x, y, z) rechnet einen Punkt auf den Bildschirm (pr.X, pr.Y) und sagt, ob er sichtbar vor der Kamera liegt.
+// mode: "detail" = Drahtgitter für die größten Objekte bis zum Budget, "box" = nur Quader, "fast" = Quader, kleine weglassen
+function geoRender(c, G, pr, W, H, mode, budget) {
+  const vis = [], minSize = mode === "fast" ? 12 : 4;
+  for (const it of G.inst) {
+    if (G.hidden.has(it.l)) continue;
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, n = 0; const b = it.box, sb = it.sb;
+    for (let k = 0; k < 8; k++) { if (pr.pt(b[k * 3], b[k * 3 + 1], b[k * 3 + 2])) { const X = pr.X, Y = pr.Y; sb[k * 2] = X; sb[k * 2 + 1] = Y; n++; if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; } else sb[k * 2] = NaN; }
+    if (!n || x1 < 0 || y1 < 0 || x0 > W || y0 > H) continue;
+    it.size = Math.max(x1 - x0, y1 - y0); if (it.size < minSize) continue;
+    vis.push(it);
+  }
+  if (mode === "detail") vis.sort((a, b) => b.size - a.size);
+  const paths = { truss: new Path2D(), obj: new Path2D(), screen: new Path2D() }; let used = 0;
+  for (const it of vis) {
+    const p = paths[it.t] || paths.obj, m = it.mesh, ne = m.e.length >> 1;
+    if (mode === "detail" && it.size >= 14 && ne && used + ne <= budget) {
+      used += ne; const v = m.v, nv = (v.length / 3) | 0, M = it.M;
+      if (GEO_SX.length < nv) { GEO_SX = new Float32Array(nv * 2); GEO_SY = new Float32Array(nv * 2); }
+      for (let i = 0; i < nv; i++) { const x = v[i * 3], y = v[i * 3 + 1], z = v[i * 3 + 2];
+        if (pr.pt(M[9] + x * M[0] + y * M[3] + z * M[6], M[10] + x * M[1] + y * M[4] + z * M[7], M[11] + x * M[2] + y * M[5] + z * M[8])) { GEO_SX[i] = pr.X; GEO_SY[i] = pr.Y; } else GEO_SX[i] = NaN; }
+      const e = m.e; for (let k = 0; k < e.length; k += 2) { const a = e[k], b2 = e[k + 1]; if (GEO_SX[a] === GEO_SX[a] && GEO_SX[b2] === GEO_SX[b2]) { p.moveTo(GEO_SX[a], GEO_SY[a]); p.lineTo(GEO_SX[b2], GEO_SY[b2]); } }
+    } else { const sb = it.sb; for (let k = 0; k < 24; k += 2) { const a = BOX_E[k] * 2, b2 = BOX_E[k + 1] * 2; if (sb[a] === sb[a] && sb[b2] === sb[b2]) { p.moveTo(sb[a], sb[a + 1]); p.lineTo(sb[b2], sb[b2 + 1]); } } }
+  }
+  const light = document.documentElement.classList.contains("light");
+  c.lineWidth = 1; c.globalAlpha = light ? 0.36 : 0.4; c.strokeStyle = light ? "#6b7280" : "#8a95a3"; c.stroke(paths.obj);
+  c.globalAlpha = 0.95; c.strokeStyle = light ? "#1d6fe0" : "#4f9dff"; c.lineWidth = 1.4; c.stroke(paths.screen);
+  c.strokeStyle = light ? "#2b3340" : "#d3dae2"; c.lineWidth = 1.2; c.stroke(paths.truss); c.globalAlpha = 1;
+  return used;
+}
 const rrect = (c, x, y, w, h, r) => { c.beginPath(); if (c.roundRect) c.roundRect(x, y, w, h, r); else c.rect(x, y, w, h); };
 
 // ---- 2D-Ansicht
@@ -693,7 +741,8 @@ class DocView {
   zoomAt(f, x, y) { const s2 = Math.min(Math.max(this.v.s * f, this.fitS * 0.5), this.fitS * (this.o.page ? 60 : 80)), k = s2 / this.v.s;
     this.v.tx = x - (x - this.v.tx) * k; this.v.ty = y - (y - this.v.ty) * k; this.v.s = s2; this.changed(); }
   zoomBy(f) { this.zoomAt(f, this.w / 2, this.h / 2); }
-  changed() { this.draw(); clearTimeout(this.tSharp); this.tSharp = setTimeout(() => this.sharpen(), 260); }
+  changed() { if (this.o.geo) { this.fastGeo = true; clearTimeout(this.tGeo); this.tGeo = setTimeout(() => { this.fastGeo = false; this.draw(); }, 180); }
+    this.draw(); clearTimeout(this.tSharp); this.tSharp = setTimeout(() => this.sharpen(), 260); }
   // Ausschnitt in Bildschirmschärfe aus dem PDF nachzeichnen
   async sharpen() {
     const page = this.o.page, W = this.o.world; if (!page || !this.w) return;
@@ -803,6 +852,8 @@ class DocView {
     if (this.pre && !this.base) lay(this.pre.img, this.pre);
     if (this.base) lay(this.base.canvas, this.base);
     if (this.sharp) lay(this.sharp.canvas, this.sharp);
+    if (!this.o.page && this.o.geo) { const v2 = this.v, pr = { X: 0, Y: 0, pt(x, y) { this.X = x * v2.s + v2.tx; this.Y = -y * v2.s + v2.ty; return true; } };
+      geoRender(c, this.o.geo, pr, this.w, this.h, PREF.simple3d ? "box" : this.fastGeo && !target ? "fast" : "detail", 30000); }
     if (!this.o.page && this.o.dots) this.drawDots(c);
     this.marks.forEach((m) => this.drawMark(c, m));
     if (this.cur) this.drawMark(c, this.cur);
@@ -852,6 +903,9 @@ class View3D {
   constructor(cv, o) {
     this.cv = cv; this.o = o; this.ptr = new Map();
     const P = o.fixtures.map((f) => [f.x, f.y, f.z]).concat((o.trusses || []).map((t) => [t.x, t.y, t.z]));
+    // Kamera auf Lampen und Traversen ausrichten (ein ganzes Gebäude im MVR soll das Bild nicht winzig machen)
+    if (o.geo) { const tr = o.geo.inst.filter((i) => i.t === "truss"), use = tr.length || P.length ? tr : o.geo.inst; use.forEach((i) => { for (let c = 0; c < 8; c++) P.push([i.box[c * 3], i.box[c * 3 + 1], i.box[c * 3 + 2]]); }); }
+    this.budget = 40000; this.fast = false;
     const mn = [0, 1, 2].map((i) => Math.min(...P.map((p) => p[i]))), mx = [0, 1, 2].map((i) => Math.max(...P.map((p) => p[i])));
     this.z0 = Math.min(0, mn[2]); this.mn = mn; this.mx = mx;
     this.R = Math.max(1000, Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - this.z0) / 2);
@@ -862,11 +916,13 @@ class View3D {
     cv.addEventListener("pointermove", (e) => this.move(e));
     const end = (e) => { if (!this.ptr.has(e.pointerId)) return; const p = this.pos(e), one = this.ptr.size === 1; this.ptr.delete(e.pointerId); this.g = this.gest(); if (one && !this.moved && e.type === "pointerup") this.tap(p); };
     cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
-    cv.addEventListener("wheel", (e) => { e.preventDefault(); this.dist = this.clampD(this.dist * (e.deltaY < 0 ? 0.85 : 1.18)); this.draw(); }, { passive: false });
+    cv.addEventListener("wheel", (e) => { e.preventDefault(); this.dist = this.clampD(this.dist * (e.deltaY < 0 ? 0.85 : 1.18)); this.moving(); }, { passive: false });
     this.ro = new ResizeObserver(() => { if (!cv.isConnected) return this.ro.disconnect(); this.draw(); }); this.ro.observe(cv);
   }
   preset(k) { this.t = this.home.slice(); this.dist = this.R * 2.7; const P = { iso: [-0.65, 0.5], top: [0, Math.PI / 2], front: [0, 0.03], side: [-Math.PI / 2, 0.03] }[k]; this.yaw = P[0]; this.pitch = P[1]; this.draw(); }
   clampD(d) { return Math.min(Math.max(d, this.R * 0.15), this.R * 12); }
+  // während der Bewegung nur Quader, danach das Drahtgitter nachziehen
+  moving() { if (this.o.geo) { this.fast = true; clearTimeout(this.tFast); this.tFast = setTimeout(() => { this.fast = false; this.draw(); }, 160); } this.draw(); }
   pos(e) { const r = this.cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
   gest() { const a = [...this.ptr.values()]; if (!a.length) return null; const cx = a.reduce((s, p) => s + p.x, 0) / a.length, cy = a.reduce((s, p) => s + p.y, 0) / a.length;
     return { n: a.length, cx, cy, d: a.length > 1 ? Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1 : 0, yaw: this.yaw, pitch: this.pitch, dist: this.dist, t: this.t.slice() }; }
@@ -878,7 +934,7 @@ class View3D {
     else { this.moved = true; const d = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1; this.dist = this.clampD(g.dist * g.d / d);
       const k = g.dist / this.F, cy2 = Math.cos(this.yaw), sy2 = Math.sin(this.yaw), sp = Math.max(0.25, Math.sin(this.pitch));
       this.t = [g.t[0] - dx * k * cy2 + dy * k * sy2 / sp, g.t[1] + dx * k * sy2 + dy * k * cy2 / sp, g.t[2]]; }
-    this.draw();
+    this.moving();
   }
   proj(p) {
     const dx = p[0] - this.t[0], dy = p[1] - this.t[1], dz = p[2] - this.t[2], cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
@@ -900,8 +956,18 @@ class View3D {
     for (let x = gx0; x <= gx1 + 1; x += step) line([x, gy0, this.z0], [x, gy1, this.z0]);
     for (let y = gy0; y <= gy1 + 1; y += step) line([gx0, y, this.z0], [gx1, y, this.z0]);
     c.globalAlpha = 1; this.step = step;
-    const items = [];
-    (this.o.trusses || []).forEach((t) => { const p = this.proj([t.x, t.y, t.z]); if (p) items.push({ p, truss: t }); });
+    const G = this.o.geo;
+    if (G) {
+      const T = this.t, cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), cp = Math.cos(this.pitch), sp = Math.sin(this.pitch), D = this.dist, F = this.F, hw = this.w / 2, hh = this.h / 2, near = this.R * 0.03;
+      const pr = { X: 0, Y: 0, pt(x, y, z) { const dx = x - T[0], dy = y - T[1], dz = z - T[2], x1 = dx * cy - dy * sy, y1 = dx * sy + dy * cy, depth = y1 * cp - dz * sp + D; if (depth < near) return false; this.X = hw + F * x1 / depth; this.Y = hh - F * (y1 * sp + dz * cp) / depth; return true; } };
+      const mode = PREF.simple3d ? "box" : this.fast ? "fast" : "detail", t0 = performance.now();
+      this.used = geoRender(c, G, pr, this.w, this.h, mode, this.budget);
+      if (mode === "detail") { const dt = performance.now() - t0;                    // Menge an die Geschwindigkeit des Geräts anpassen
+        if (dt > 70) { if (this.budget <= 6000 && dt > 160 && this.o.onSlow) this.o.onSlow(); this.budget = Math.max(6000, Math.round(this.budget * 0.7)); }
+        else if (dt < 22 && this.budget < 70000) this.budget = Math.round(this.budget * 1.15); }
+    }
+    const items = [], hasTr = G && G.inst.some((i) => i.t === "truss");
+    if (!hasTr) (this.o.trusses || []).forEach((t) => { const p = this.proj([t.x, t.y, t.z]); if (p) items.push({ p, truss: t }); });
     this.o.fixtures.forEach((f) => { const p = this.proj([f.x, f.y, f.z]); if (p) items.push({ p, f }); });
     items.sort((a, b) => b.p[2] - a.p[2]);
     const few = this.o.fixtures.length <= 70; this.hits = [];
@@ -931,7 +997,8 @@ async function openViewer() {
       <div class="zbtns" id="vwZoom"><button class="zb" data-z="in" aria-label="Vergrößern">${ICON.plus}</button><button class="zb" data-z="out" aria-label="Verkleinern">${ICON.minus}</button><button class="zb" data-z="fit" aria-label="Alles zeigen">${ICON.fit}</button></div>
       <div class="vw-busy hidden" id="vwBusy"><div class="spin sm"></div><span>wird schärfer …</span></div>
       <div class="vw-info hidden" id="vwInfo"></div>
-      <div class="vw-views hidden" id="vwViews"><button data-pv="iso">Schräg</button><button data-pv="top">Oben</button><button data-pv="front">Vorne</button><button data-pv="side">Seite</button></div></div>
+      <div class="vw-views hidden" id="vwViews"><button data-pv="iso">Schräg</button><button data-pv="top">Oben</button><button data-pv="front">Vorne</button><button data-pv="side">Seite</button></div>
+      <button class="vw-layers hidden" id="vwLayers">Ebenen</button></div>
     <div class="vw-foot"><div class="vw-tools" id="vwTools">${tb("hand", VICON.hand, "Schieben")}${tb("dim", VICON.ruler, "Messen")}${tb("pen", VICON.pen, "Stift")}${tb("note", VICON.pin, "Notiz")}${tb("erase", VICON.erase, "Löschen")}</div>
       <div class="vw-row"><div class="vw-colors" id="vwColors">${VW_COLORS.map((c) => `<button data-c="${c}" style="--c:${c}" aria-label="Farbe"></button>`).join("")}</div>
         <button class="btn" id="vwUndo" aria-label="Zurück">${VICON.undo}</button><button class="btn" id="vwShare" aria-label="Bild teilen">${ICON.share}</button>${has3d ? `<button class="btn" id="vw3dBtn">${VICON.cube}<span>3D</span></button>` : ""}</div></div>`;
@@ -939,6 +1006,7 @@ async function openViewer() {
   $("#vwClose", el).onclick = closeViewer;
   // Welt: PDF-Seite (Punkte), alte Zeichnung (Bild) oder Lampen-Positionen
   await loadPV();
+  const geo = await loadGeo(cur);
   const dots = () => (PV.data && PV.data.fixtures) || [];
   let world, page = null, pre = null;
   const mr = await api("/api/simple/marks", {});
@@ -954,8 +1022,10 @@ async function openViewer() {
   if (page) pre = doc.prev || null;
   else if (plan.bg) { const b = await api("/api/simple/plan_bg", {}); if (b && b.data) { const img = new Image(); img.src = b.data; try { await img.decode(); pre = { img, x0: b.x0, y0: b.y0, w: b.w, h: b.h }; } catch (e) { /* ohne Vorschau */ } } }
   if (!world && pre) world = { x: pre.x0, y: pre.y0, w: pre.w, h: pre.h };
-  if (!world) { const F = dots(); if (!F.length) { closeViewer(); return toast("Keine Positionen im Plan", true); }
-    const xs = F.map((f) => f.x), ys = F.map((f) => f.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), m = Math.max(x1 - x0, y1 - y0, 1) * 0.08;
+  if (!world) { const F = dots(); if (!F.length && !geo) { closeViewer(); return toast("Keine Positionen im Plan", true); }
+    const xs = F.map((f) => f.x), ys = F.map((f) => f.y);
+    if (geo) { const tr = geo.inst.filter((i) => i.t === "truss"); (tr.length || F.length ? tr : geo.inst).forEach((i) => { for (let c = 0; c < 8; c++) { xs.push(i.box[c * 3]); ys.push(-i.box[c * 3 + 1]); } }); o.geo = geo; }
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), m = Math.max(x1 - x0, y1 - y0, 1) * 0.08;
     world = { x: x0 - m, y: y0 - m, w: x1 - x0 + 2 * m || 1, h: y1 - y0 + 2 * m || 1 }; }
   if (!VW.open || VW.cur !== cur) return;
   VW.kind = page ? "pdf" : pre ? "bild" : "punkte";
@@ -976,6 +1046,7 @@ async function openViewer() {
   $("#vwScale", el).onclick = scaleSheet;
   const b3 = $("#vw3dBtn", el); if (b3) b3.onclick = () => viewer3d(VW.mode !== "3d");
   $$("[data-pv]", el).forEach((b) => (b.onclick = () => VW.v3 && VW.v3.preset(b.dataset.pv)));
+  $("#vwLayers", el).onclick = layerSheet;
   viewerUi();
   if (!page && plan.bg && !plan.pdf) toast("Für scharfes Zoomen das Plan-PDF einmal neu laden");
 }
@@ -995,6 +1066,7 @@ function viewerUi() {
   $("#vwCv", el).classList.toggle("hidden", is3); $("#vw3d", el).classList.toggle("hidden", !is3); $("#vwViews", el).classList.toggle("hidden", !is3);
   $("#vwTools", el).classList.toggle("off", is3); $("#vwColors", el).classList.toggle("off", is3); $("#vwUndo", el).disabled = is3;
   const b3 = $("#vw3dBtn", el); if (b3) { b3.classList.toggle("sel", is3); b3.lastElementChild.textContent = is3 ? "2D" : "3D"; }
+  const G = VW.geo[VW.cur]; $("#vwLayers", el).classList.toggle("hidden", !(G && G.layers.length > 1 && (is3 || VW.kind === "punkte")));
   if (is3 || VW.tool !== "dim") $("#vwInfo", el).classList.add("hidden"); else viewerMeasure(VW.last);
   if (VW.view) VW.view.draw();
 }
@@ -1065,11 +1137,30 @@ function viewer3d(on) {
   VW.mode = on ? "3d" : "2d";
   if (on && !VW.v3) {
     const st = {}; ((PV.data && PV.data.fixtures) || []).forEach((f) => (st[f.id] = f.status));
-    VW.v3 = new View3D($("#vw3d"), { fixtures: fix3d(), trusses: ((U.patch.plan || {}).trusses || []).filter((t) => t.x != null), color: (f) => statusColor(st[f.id] || "unknown"),
+    VW.v3 = new View3D($("#vw3d"), { geo: VW.geo[VW.cur] || null, onSlow: () => { if (VW.slowHint) return; VW.slowHint = true; toast("3D läuft zäh – unter Einstellungen „Einfache 3D-Ansicht“ einschalten oder Ebenen ausblenden"); },
+      fixtures: fix3d(), trusses: ((U.patch.plan || {}).trusses || []).filter((t) => t.x != null), color: (f) => statusColor(st[f.id] || "unknown"),
       onTap: (f) => { if (U.check) fixtureSheet(f.id); else toast(`FID ${f.fid ?? "–"} · ${f.model} · Höhe ${fmtLen(f.z / 1000)}`); },
-      onDraw: (t) => { const i = $("#vwInfo"); if (i && VW.mode === "3d") { i.classList.remove("hidden"); i.innerHTML = `<span class="muted">Raster ${fmtLen(t.step / 1000)} · Höhe bis ${fmtLen((t.mx[2] - t.z0) / 1000)} · ein Finger dreht, zwei schieben und zoomen</span>`; } } });
+      onDraw: (t) => { const i = $("#vwInfo"); if (i && VW.mode === "3d") { i.classList.remove("hidden"); const G2 = t.o.geo, n = G2 ? G2.inst.filter((x) => !G2.hidden.has(x.l)).length : 0;
+        i.innerHTML = `<span class="muted">Raster ${fmtLen(t.step / 1000)} · Höhe bis ${fmtLen((t.mx[2] - t.z0) / 1000)}${n ? ` · ${n} Objekte${PREF.simple3d ? " als Quader" : ""}` : ""} · ein Finger dreht, zwei schieben und zoomen</span>`; } } });
   }
   viewerUi(); if (on) VW.v3.draw();
+}
+
+// Ebenen aus dem MVR ein- und ausblenden (z. B. das Gebäude weg, Traversen und Bühne an)
+function layerSheet() {
+  const G = VW.geo[VW.cur]; if (!G) return;
+  const cnt = G.layers.map(() => 0); G.inst.forEach((i) => cnt[i.l]++);
+  const order = G.layers.map((n, i) => i).filter((i) => cnt[i]).sort((a, b) => G.layers[a].localeCompare(G.layers[b], "de", { numeric: true }));
+  sheet(`<h2>Ebenen</h2><p class="muted small">Was in der Ansicht gezeichnet wird. Lampen sind immer zu sehen.</p>
+    <div class="two"><button class="btn" id="lyAll">Alle an</button><button class="btn" id="lyNone">Alle aus</button></div>
+    <div class="card list">${order.map((i) => `<label class="check lyrow"><input type="checkbox" data-ly="${i}" ${G.hidden.has(i) ? "" : "checked"}><span>${esc(G.layers[i] || "ohne Ebene")}<small>${cnt[i]} Objekte</small></span></label>`).join("")}</div>`, (b) => {
+    const apply = () => { G.hidden = new Set($$("[data-ly]", b).filter((c) => !c.checked).map((c) => +c.dataset.ly));
+      try { localStorage.setItem("rdm.layers." + VW.cur, JSON.stringify([...G.hidden].map((i) => G.layers[i]))); } catch (e) { /* nur Komfort */ }
+      if (VW.v3) VW.v3.draw(); if (VW.view) VW.view.draw(); };
+    $$("[data-ly]", b).forEach((c) => (c.onchange = apply));
+    $("#lyAll", b).onclick = () => { $$("[data-ly]", b).forEach((c) => (c.checked = true)); apply(); };
+    $("#lyNone", b).onclick = () => { $$("[data-ly]", b).forEach((c) => (c.checked = false)); apply(); };
+  });
 }
 
 // ------------------------------------------------------------ START
@@ -1899,6 +1990,7 @@ SCREENS.settings = () => {
     ${tog("sVib", PREF.vibrate, "Vibration", "kurz bei Erfolg, doppelt bei Fehlern")}
     ${tog("sVol", PREF.volkeys, "Lautstärketasten zum Weiterschalten", "beim Adressieren, in der Sichtprüfung und im Chaser von Hand")}
     ${tog("sLive", PREF.live, "Live-Prüfen", "sucht im Prüfen-Bildschirm laufend nach Lampen")}
+    ${tog("s3d", PREF.simple3d, "Einfache 3D-Ansicht", "Traversen und Objekte aus dem MVR nur als Quader – für schwache Geräte und große Pläne")}
     <div class="label">Netz</div>
     <div class="card list"><div class="srow"><span class="slabel">Broadcast</span><button class="valbtn" id="sBc">${esc(s.broadcast === "auto" || !s.broadcast ? "automatisch (WLAN)" : s.broadcast)} ✎</button></div></div>
     <div class="label">RDM-Wartezeit je Anfrage</div>${seg("rt", [[1, "1 s"], [1.5, "1,5 s"], [3, "3 s"]], s.rdm_timeout)}
@@ -1911,6 +2003,7 @@ BIND.settings = (el) => {
   $("#sVib", el).onchange = (e) => { PREF.vibrate = e.target.checked; savePref(); vib("ok"); };
   $("#sVol", el).onchange = (e) => { PREF.volkeys = e.target.checked; savePref(); };
   $("#sLive", el).onchange = (e) => { PREF.live = e.target.checked; savePref(); };
+  $("#s3d", el).onchange = (e) => { PREF.simple3d = e.target.checked; savePref(); };
   $$("[data-rt]", el).forEach((b) => (b.onclick = () => set({ rdm_timeout: +b.dataset.rt })));
   $$("[data-dw]", el).forEach((b) => (b.onclick = () => set({ discovery_wait: +b.dataset.dw })));
   $("#sCk", el).onchange = (e) => set({ rdm_include_checksum: e.target.checked });

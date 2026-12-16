@@ -32,7 +32,7 @@ const NAPP = window.NativeApp || null;
 const UPD = window.NativeUpdate || null;
 
 // ------------------------------------------------------------ Einstellungen der Oberfläche
-const PREF = (() => { try { return { theme: "auto", vibrate: true, volkeys: true, live: true, ...JSON.parse(localStorage.getItem("rdm.ui") || "{}") }; } catch (e) { return { theme: "auto", vibrate: true, volkeys: true, live: true }; } })();
+const PREF = (() => { try { return { theme: "auto", vibrate: true, volkeys: true, live: true, simple3d: false, ...JSON.parse(localStorage.getItem("rdm.ui") || "{}") }; } catch (e) { return { theme: "auto", vibrate: true, volkeys: true, live: true }; } })();
 function savePref() { try { localStorage.setItem("rdm.ui", JSON.stringify(PREF)); } catch (e) { /* egal */ } }
 
 const U = {

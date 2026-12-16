@@ -108,7 +108,7 @@ async function importMvr(b) {
   st.patch.fixtures = b.replace === false ? st.patch.fixtures.concat(fx) : fx;
   st.patch.plan = { source: b.name || "MVR", trusses: res.trusses, universe_offset: b.universe_offset ?? -1, yup: true, scale: { mm: 1, src: "mvr", text: "Maße aus dem MVR" } };
   savePatch();
-  return { ok: true, count: fx.length, gdtf: res.profiles.length, errors: res.errors, version: res.version,
+  return { ok: true, count: fx.length, gdtf: res.profiles.length, errors: res.errors, version: res.version, _geo: res.geo, geo: res.geoStats,
     with_fid: fx.filter((f) => f.fid != null).length, with_power: fx.filter((f) => f.power).length };
 }
 async function uploadProfile(b) {
