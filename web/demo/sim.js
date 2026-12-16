@@ -138,7 +138,16 @@
   }
 
   window.__devNet = () => ({ wifi: true, ip: PHONE_IP, prefix: 8, broadcast: BCAST, iface: "wlan0 (Demo)" });
-  window.__devSend = (ip, u8) => recv(ip, u8);
+  window.__devSend = (ip, u8, port) => (port === 5568 ? recvSacn(ip, u8) : recv(ip, u8));
+  // sACN: der simulierte Node hört auf Multicast und auf seine Adresse; sACN-Universum 1 = Port-Universum 0
+  function recvSacn(ip, u8) {
+    if (!nodeOn || (ip !== NODE_IP && !ip.startsWith("239.255."))) return;
+    if (u8.length < 126 || u8[4] !== 0x41 || u8[21] !== 4 || u8[125] !== 0) return;
+    const pa = ((u8[113] << 8) | u8[114]) - 1; if (pa < 0) return;
+    const buf = (dmx[pa] ||= new Uint8Array(512));
+    if (u8[112] & 0x40) buf.fill(0); else buf.set(u8.subarray(126, 638));
+    window.__sacnSeen = (window.__sacnSeen || 0) + 1;
+  }
   // Kabel ziehen/stecken (Tippen auf eine Lampe in der Bühne), Node ein/aus
   function toggle(f) { f.alive = !f.alive; if (!f.alive) f.identify = 0; return f.alive; }
   window.__sim = { fixtures, buildRig, color, fp, dmx, toggle, setNode: (on) => (nodeOn = !!on), nodeOn: () => nodeOn };

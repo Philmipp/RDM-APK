@@ -5,11 +5,13 @@ function nodeText() {
   const ports = n.reduce((a, x) => a + (x.ports || []).length, 0);
   return n.length === 1 ? `${esc(n[0].short_name || n[0].ip)} · ${ports} ${ports === 1 ? "Universum" : "Universen"}` : `${n.length} Nodes · ${ports} Universen`;
 }
+const sacnOn = () => ((U.settings || {}).protocol || "artnet") !== "artnet";
 function statusRows() {
   const net = U.status.net || {}, busy = U.status.busy, live = liveDevs();
   const row = (id, ok, label, text, extra = "") => `<div class="srow"><button class="srowbtn" id="${id}"><span class="dot ${ok}"></span><span class="slabel">${label}</span><span class="sval">${text}</span></button>${extra}</div>`;
   return row("stWifi", net.wifi === false ? "bad" : net.ip ? "ok" : "warn", "WLAN", net.ip ? esc(net.ip) : net.wifi === false ? "nicht verbunden" : "…")
     + row("stNode", realNodes().length ? "ok" : "bad", "Node", nodeText())
+    + (sacnOn() ? row("stSacn", "ok", "sACN", `sendet · ${(U.settings || {}).sacn_targets ? "feste Adressen" : "Multicast"}`) : "")
     + row("stLamps", busy ? "warn" : live.length ? "ok" : "bad", "Lampen", busy ? esc(busy) : `${live.length} per RDM`, `<button class="mini" id="sDisc" aria-label="Lampen neu suchen">${ICON.refresh}</button>`)
     + row("stPlan", hasPlan() ? "ok" : "off", "Plan", hasPlan() ? `${esc(planName())} · ${U.patch.fixtures.length}` : canView() ? `${esc(planName())} · nur ansehen` : "kein Plan");
 }
@@ -20,7 +22,7 @@ function foreignWarn() {
 }
 function problemCount() { return U.check ? problems(U.check).length : null; }
 SCREENS.home = () => {
-  const pc = problemCount(), noNode = !realNodes().length && Date.now() - U.started > 6000;
+  const pc = problemCount(), noNode = !realNodes().length && Date.now() - U.started > 6000 && (U.settings || {}).protocol !== "sacn";
   const tile = (go, color, icon, title, sub, badge = "") => `<button class="tile" data-go="${go}"><span class="ticon" style="background:var(--${color});color:var(--${color}-ink)">${icon}</span>
     <span class="ttext"><span class="ttitle">${title}</span><span class="tsub">${sub}</span></span>${badge}</button>`;
   return `<div class="top"><span class="brand">RDM-Tool</span><button class="icon" data-go="tools" aria-label="Werkzeuge">${ICON.gear}</button></div>

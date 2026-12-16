@@ -13,10 +13,11 @@ const B64 = {
   enc(u8) { let s = ""; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return btoa(s); },
   dec(b) { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; },
 };
-function udpSend(ip, u8) {
-  if (NET) NET.send(ip, B64.enc(u8));
-  else if (window.__devSend) window.__devSend(ip, u8); // Entwicklung im Browser über Relay
+function udpSend(ip, u8, port) {
+  if (NET) { if (port && port !== 6454) { if (NET.sendTo) NET.sendTo(ip, port, B64.enc(u8)); } else NET.send(ip, B64.enc(u8)); }
+  else if (window.__devSend) window.__devSend(ip, u8, port); // Entwicklung im Browser über Relay
 }
+const canSacn = () => !NET || !!NET.sendTo;
 let _ni = {}, _niT = 0;
 function netInfo() {
   if (Date.now() - _niT < 1000) return _ni;
@@ -56,6 +57,20 @@ function buildDmx(pa, seq, data) {
   const [net, sub] = splitPA(pa), b = anHdr(OP.DMX, 18 + 512);
   b[12] = seq & 255; b[14] = sub; b[15] = net; b[16] = 2; b[17] = 0; b.set(data.subarray(0, 512), 18); return b;
 }
+// sACN (E1.31): ein Universum als Datenpaket, UDP 5568, Multicast 239.255.<hi>.<lo>
+const SACN_PORT = 5568;
+function buildSacn(universe, seq, data, cid, name, priority, terminate) {
+  const b = new Uint8Array(638), w16 = (o, v) => { b[o] = (v >> 8) & 255; b[o + 1] = v & 255; };
+  w16(0, 0x0010); w16(2, 0); b.set([0x41, 0x53, 0x43, 0x2d, 0x45, 0x31, 0x2e, 0x31, 0x37, 0, 0, 0], 4);
+  w16(16, 0x7000 | (638 - 16)); b[21] = 4; b.set(cid, 22);                       // Root: Vektor 4, Absender-Kennung
+  w16(38, 0x7000 | (638 - 38)); b[43] = 2;                                         // Framing: Vektor 2
+  const nm = new TextEncoder().encode(name).subarray(0, 63); b.set(nm, 44);
+  b[108] = Math.max(0, Math.min(200, priority | 0)); w16(109, 0); b[111] = seq & 255; b[112] = terminate ? 0x40 : 0; w16(113, universe);
+  w16(115, 0x7000 | (638 - 115)); b[117] = 2; b[118] = 0xa1; w16(119, 0); w16(121, 1); w16(123, 513); b[125] = 0;   // DMP, Startcode 0
+  b.set(data.subarray(0, 512), 126);
+  return b;
+}
+const sacnMulticast = (u) => `239.255.${(u >> 8) & 255}.${u & 255}`;
 function buildTodRequest(pa) { const [net, sub] = splitPA(pa), b = anHdr(OP.TODREQ, 56); b[21] = net; b[22] = 0; b[23] = 1; b[24] = sub; return b; }
 function buildTodControl(pa, cmd = 1) { const [net, sub] = splitPA(pa), b = anHdr(OP.TODCTRL, 24); b[21] = net; b[22] = cmd; b[23] = sub; return b; }
 function buildArtRdm(pa, rdm) { const [net, sub] = splitPA(pa), b = anHdr(OP.RDM, 24 + rdm.length); b[12] = 1; b[21] = net; b[23] = sub; b.set(rdm, 24); return b; }

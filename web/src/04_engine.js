@@ -1,6 +1,8 @@
 // ---------------------------------------------------------------- Zustand & Persistenz
 const DEFAULT_SETTINGS = { broadcast: "auto", extra_broadcasts: [], fps: 30, rdm_timeout: 1.5, rdm_retries: 2, rdm_include_checksum: true,
-  discovery_wait: 4, always_broadcast_dmx: false, answer_artpoll: true, node_name: "RDM-Tool App", bind_ip: "WLAN" };
+  discovery_wait: 4, always_broadcast_dmx: false, answer_artpoll: true, node_name: "RDM-Tool App", bind_ip: "WLAN",
+  protocol: "artnet", sacn_priority: 100, sacn_targets: "", sacn_offset: 1 };          // protocol: artnet | sacn | both
+const SACN_CID = (() => { let c = STORE.get("sacn_cid"); if (!Array.isArray(c) || c.length !== 16) { c = Array.from({ length: 16 }, () => Math.floor(Math.random() * 256)); STORE.set("sacn_cid", c); } return Uint8Array.from(c); })();
 const SRC_UID = (() => { let u = STORE.get("src_uid"); if (!u) { u = "7FF0:" + [0, 0, 0, 0].map(() => hex2(Math.floor(Math.random() * 256))).join(""); STORE.set("src_uid", u); } return u; })();
 const st = {
   settings: { ...DEFAULT_SETTINGS, ...(STORE.get("settings") || {}) }, nodes: {}, devices: {}, output_on: false, blackout: false,

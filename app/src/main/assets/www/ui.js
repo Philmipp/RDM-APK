@@ -35,7 +35,7 @@ const NAPP = window.NativeApp || null;
 const UPD = window.NativeUpdate || null;
 
 // ------------------------------------------------------------ Einstellungen der Oberfläche
-const PREF = (() => { try { return { theme: "auto", vibrate: true, volkeys: true, live: true, simple3d: false, ...JSON.parse(localStorage.getItem("rdm.ui") || "{}") }; } catch (e) { return { theme: "auto", vibrate: true, volkeys: true, live: true }; } })();
+const PREF = (() => { try { return { theme: "auto", vibrate: true, volkeys: true, live: true, simple3d: false, drop: true, beam: true, ...JSON.parse(localStorage.getItem("rdm.ui") || "{}") }; } catch (e) { return { theme: "auto", vibrate: true, volkeys: true, live: true }; } })();
 function savePref() { try { localStorage.setItem("rdm.ui", JSON.stringify(PREF)); } catch (e) { /* egal */ } }
 
 const U = {
@@ -56,7 +56,7 @@ const ws = new WebSocket("ws://app/ws");
 const WSH = []; // weitere Empfänger (z. B. DMX-Monitor)
 ws.onmessage = (ev) => {
   const m = JSON.parse(ev.data), d = m.data;
-  if (m.type === "snapshot") { U.status = d.status; U.nodes = d.nodes; U.devices = d.devices; U.patch = d.patch; U.log = d.log || []; refresh("all"); maybeAutoDiscover(); }
+  if (m.type === "snapshot") { U.status = d.status; U.nodes = d.nodes; U.devices = d.devices; U.patch = d.patch; U.log = d.log || []; if (d.settings) U.settings = d.settings; refresh("all"); maybeAutoDiscover(); }
   else if (m.type === "status") { const was = U.status.busy; U.status = d; refresh("status"); if (was && !d.busy) busyDone(); }
   else if (m.type === "nodes") { U.nodes = d; refresh("nodes"); maybeAutoDiscover(); }
   else if (m.type === "devices") { U.devices = d; refresh("devices"); }
@@ -622,7 +622,7 @@ function planFullClose() {
 }
 
 // ------------------------------------------------------------ Plan ansehen: Zeichnung groß, Maß nehmen, markieren, 3D (MVR)
-const VW = { open: false, cur: null, view: null, v3: null, mode: "2d", tool: "hand", color: "#e5484d", docs: {}, geo: {}, kind: "", last: null };
+const VW = { open: false, cur: null, view: null, v3: null, mode: "2d", tool: "hand", color: "#e5484d", docs: {}, geo: {}, kind: "", last: null, lit: new Set() };
 const VW_COLORS = ["#e5484d", "#2f7df6", "#1f9d55", "#f59f00"];
 const VICON = {
   hand: svg('<path d="M8 12V5.5a1.5 1.5 0 013 0V11m0-1V4.5a1.5 1.5 0 013 0V11m0-4.5a1.5 1.5 0 013 0V14a7 7 0 01-7 7h-1a6 6 0 01-5-2.7L3.5 14a1.5 1.5 0 012.6-1.5L8 15"/>', 22, 2),
@@ -630,6 +630,7 @@ const VICON = {
   pen: svg('<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>', 22, 2),
   pin: svg('<path d="M12 21s6-5.5 6-10a6 6 0 10-12 0c0 4.500 6 10 6 10z"/><circle cx="12" cy="11" r="2"/>', 22, 2),
   erase: svg('<path d="M4 16l9-9 6 6-6 6H8z"/><path d="M11 9l6 6M4 20h16"/>', 22, 2),
+  bulb: svg('<path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.500 10.900c.500.400.900 1 .900 1.600V16h5.200v-.500c0-.600.300-1.200.900-1.600A6 6 0 0012 3z"/>', 22, 2),
   undo: svg('<path d="M8 5L3 10l5 5"/><path d="M3 10h10a6 6 0 010 12h-2"/>', 22, 2.2),
   cube: svg('<path d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path d="M4 7.500l8 4.500 8-4.500M12 12v9"/>', 22, 2),
 };
@@ -834,6 +835,7 @@ class DocView {
       return;
     }
     if (t === "erase" || this.moved) return;
+    if (t === "lit") { const f = this.hitDot(p.x, p.y, 26); if (f) this.o.onLight(f); return; }
     const hi = this.hitMark(p.x, p.y, 20), hm = hi >= 0 ? this.marks[hi] : null;
     if (hm && hm.t === "note") return this.o.onNote(hm);
     if (t === "note") return this.o.onNote(null, this.toW(p.x, p.y));
@@ -854,7 +856,7 @@ class DocView {
     if (this.sharp) lay(this.sharp.canvas, this.sharp);
     if (!this.o.page && this.o.geo) { const v2 = this.v, pr = { X: 0, Y: 0, pt(x, y) { this.X = x * v2.s + v2.tx; this.Y = -y * v2.s + v2.ty; return true; } };
       geoRender(c, this.o.geo, pr, this.w, this.h, PREF.simple3d ? "box" : this.fastGeo && !target ? "fast" : "detail", 30000); }
-    if (!this.o.page && this.o.dots) this.drawDots(c);
+    if ((!this.o.page || VW.tool === "lit") && this.o.dots) this.drawDots(c);
     this.marks.forEach((m) => this.drawMark(c, m));
     if (this.cur) this.drawMark(c, this.cur);
     if (this.pendA) { const [x, y] = this.toS(...this.pendA); c.strokeStyle = VW.color; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 9, 0, 7); c.moveTo(x - 14, y); c.lineTo(x + 14, y); c.moveTo(x, y - 14); c.lineTo(x, y + 14); c.stroke(); }
@@ -862,9 +864,13 @@ class DocView {
   }
   drawDots(c) {
     const dots = this.o.dots(), r = Math.max(4, Math.min(9, (this.o.nn || 0) * this.v.s * 0.32 || 6)), lab = (this.o.nn || 0) * this.v.s > 34;
+    const test = VW.tool === "lit";
     dots.forEach((f) => { const [x, y] = this.toS(f.x, f.y); if (x < -20 || y < -20 || x > this.w + 20 || y > this.h + 20) return;
-      c.fillStyle = statusColor(f.status); c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
-      if (lab && f.fid != null) { c.fillStyle = THEME.text || "#fff"; c.font = "600 11px system-ui, sans-serif"; c.textAlign = "center"; c.textBaseline = "top"; c.fillText(f.fid, x, y + r + 2); } });
+      if (test) { const on = VW.lit.has(f.id), R = Math.max(r, 7);
+        if (on) { c.fillStyle = "rgba(255,196,0,.28)"; c.beginPath(); c.arc(x, y, R * 2.1, 0, 7); c.fill(); }
+        c.fillStyle = on ? "#ffc400" : "rgba(120,130,145,.55)"; c.strokeStyle = on ? "#111418" : "#ffffff"; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, R, 0, 7); c.fill(); c.stroke(); }
+      else { c.fillStyle = statusColor(f.status); c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); }
+      if (lab && f.fid != null && !this.o.page) { c.fillStyle = THEME.text || "#fff"; c.font = "600 11px system-ui, sans-serif"; c.textAlign = "center"; c.textBaseline = "top"; c.fillText(f.fid, x, y + r + 2); } });
   }
   pill(c, text, x, y, color, big) {
     c.font = `700 ${big ? 15 : 13}px system-ui, sans-serif`; const w = c.measureText(text).width + 14, h = big ? 26 : 22;
@@ -974,8 +980,10 @@ class View3D {
     items.forEach(({ p, f, truss }) => {
       if (truss) { const s = Math.max(3, Math.min(9, this.F * 200 / p[2])); c.strokeStyle = THEME.gray || "#888"; c.lineWidth = 1.5; c.strokeRect(p[0] - s, p[1] - s, 2 * s, 2 * s); return; }
       const rr = Math.max(3.5, Math.min(13, this.F * 170 / p[2])), col = this.o.color(f);
-      c.strokeStyle = col; c.globalAlpha = 0.35; c.lineWidth = 1; line([f.x, f.y, f.z], [f.x, f.y, this.z0]); c.globalAlpha = 1;
-      if (f.dir) { c.lineWidth = 2; line([f.x, f.y, f.z], [f.x + f.dir[0] * 700, f.y + f.dir[1] * 700, f.z + f.dir[2] * 700]); }
+      c.strokeStyle = col;
+      if (PREF.drop !== false) { c.globalAlpha = 0.35; c.lineWidth = 1; line([f.x, f.y, f.z], [f.x, f.y, this.z0]); c.globalAlpha = 1; }
+      if (f.dir && PREF.beam !== false) { c.lineWidth = 2; line([f.x, f.y, f.z], [f.x + f.dir[0] * 700, f.y + f.dir[1] * 700, f.z + f.dir[2] * 700]); }
+      if (this.o.lit && this.o.lit(f)) { c.fillStyle = "rgba(255,196,0,.3)"; c.beginPath(); c.arc(p[0], p[1], rr * 2.2, 0, 7); c.fill(); }
       c.fillStyle = col; c.beginPath(); c.arc(p[0], p[1], rr, 0, 7); c.fill();
       if (f.fid != null && (few || rr >= 7)) { c.fillStyle = THEME.text || "#fff"; c.font = "600 11px system-ui, sans-serif"; c.textAlign = "center"; c.textBaseline = "bottom"; c.fillText(f.fid, p[0], p[1] - rr - 2); }
       this.hits.push([f, p[0], p[1]]);
@@ -989,6 +997,7 @@ async function openViewer() {
   const plan = U.patch.plan || {};
   if (!canView()) return toast("Dieser Plan hat keine Zeichnung und keine Positionen – PDF oder MVR laden", true);
   const pj = await api("/api/simple/projects"), cur = pj.cur, el = $("#viewer");
+  if (VW.litCur !== cur || !U.status.effect) { VW.lit = new Set(); VW.litCur = cur; }      // woanders gestoppt → Auswahl ist leer
   VW.open = true; VW.cur = cur; VW.tool = "hand"; VW.mode = "2d"; VW.last = null; VW.view = null; VW.v3 = null;
   const has3d = fix3d().length >= 2;
   const tb = (id, icon, label) => `<button data-tool="${id}" aria-label="${label}">${icon}<span>${label}</span></button>`;
@@ -998,8 +1007,8 @@ async function openViewer() {
       <div class="vw-busy hidden" id="vwBusy"><div class="spin sm"></div><span>wird schärfer …</span></div>
       <div class="vw-info hidden" id="vwInfo"></div>
       <div class="vw-views hidden" id="vwViews"><button data-pv="iso">Schräg</button><button data-pv="top">Oben</button><button data-pv="front">Vorne</button><button data-pv="side">Seite</button></div>
-      <button class="vw-layers hidden" id="vwLayers">Ebenen</button></div>
-    <div class="vw-foot"><div class="vw-tools" id="vwTools">${tb("hand", VICON.hand, "Schieben")}${tb("dim", VICON.ruler, "Messen")}${tb("pen", VICON.pen, "Stift")}${tb("note", VICON.pin, "Notiz")}${tb("erase", VICON.erase, "Löschen")}</div>
+      <button class="vw-layers hidden" id="vwLayers">Anzeige</button></div>
+    <div class="vw-foot"><div class="vw-tools" id="vwTools">${tb("hand", VICON.hand, "Schieben")}${tb("dim", VICON.ruler, "Messen")}${tb("pen", VICON.pen, "Stift")}${tb("note", VICON.pin, "Notiz")}${tb("erase", VICON.erase, "Löschen")}${tb("lit", VICON.bulb, "Licht")}</div>
       <div class="vw-row"><div class="vw-colors" id="vwColors">${VW_COLORS.map((c) => `<button data-c="${c}" style="--c:${c}" aria-label="Farbe"></button>`).join("")}</div>
         <button class="btn" id="vwUndo" aria-label="Zurück">${VICON.undo}</button><button class="btn" id="vwShare" aria-label="Bild teilen">${ICON.share}</button>${has3d ? `<button class="btn" id="vw3dBtn">${VICON.cube}<span>3D</span></button>` : ""}</div></div>`;
   el.classList.remove("hidden"); document.body.classList.add("noscroll"); litBar(); updateVolKeys();
@@ -1011,7 +1020,7 @@ async function openViewer() {
   let world, page = null, pre = null;
   const mr = await api("/api/simple/marks", {});
   const o = { world: null, page: null, marks: (mr && mr.marks) || [], dots, nn: PV.nn, mm: () => { const s = (U.patch.plan || {}).scale; return s && s.mm > 0 ? s.mm : null; },
-    onMeasure: viewerMeasure, onNote: viewerNote, onDot: (f) => { if (U.check) fixtureSheet(f.id); else toast(`FID ${f.fid ?? "–"} · ${f.model}`); } };
+    onMeasure: viewerMeasure, onNote: viewerNote, onLight: viewerLight, onDot: (f) => { if (U.check) fixtureSheet(f.id); else toast(`FID ${f.fid ?? "–"} · ${f.model}`); } };
   if (plan.pdf || (VW.docs[cur] && VW.docs[cur].bytes)) {
     $("#vwBusy", el).classList.remove("hidden");
     try { const d = await loadPdfDoc(cur); if (d) { page = d.page; world = { x: 0, y: 0, w: d.w, h: d.h }; } } catch (e) { toast("Plan-PDF nicht lesbar: " + (e.message || e), true); }
@@ -1064,14 +1073,15 @@ function viewerUi() {
   const s = $("#vwScale", el); if (s) { s.textContent = scaleLabel(); s.classList.toggle("on", !!VW.view && !!VW.view.o.mm()); }
   const is3 = VW.mode === "3d";
   $("#vwCv", el).classList.toggle("hidden", is3); $("#vw3d", el).classList.toggle("hidden", !is3); $("#vwViews", el).classList.toggle("hidden", !is3);
-  $("#vwTools", el).classList.toggle("off", is3); $("#vwColors", el).classList.toggle("off", is3); $("#vwUndo", el).disabled = is3;
+  $("#vwTools", el).classList.toggle("off3", is3); $("#vwColors", el).classList.toggle("off", is3); $("#vwUndo", el).disabled = is3;
   const b3 = $("#vw3dBtn", el); if (b3) { b3.classList.toggle("sel", is3); b3.lastElementChild.textContent = is3 ? "2D" : "3D"; }
-  const G = VW.geo[VW.cur]; $("#vwLayers", el).classList.toggle("hidden", !(G && G.layers.length > 1 && (is3 || VW.kind === "punkte")));
-  if (is3 || VW.tool !== "dim") $("#vwInfo", el).classList.add("hidden"); else viewerMeasure(VW.last);
+  const G = VW.geo[VW.cur]; $("#vwLayers", el).classList.toggle("hidden", !(is3 || (G && G.layers.length > 1 && VW.kind === "punkte")));
+  if (VW.tool === "lit") viewerLitInfo(); else if (is3 || VW.tool !== "dim") $("#vwInfo", el).classList.add("hidden"); else viewerMeasure(VW.last);
+  if (VW.v3 && is3) VW.v3.draw();
   if (VW.view) VW.view.draw();
 }
 function viewerTool(t) {
-  if (VW.mode === "3d") return;
+  if (VW.mode === "3d") { if (t !== "lit") return; t = VW.tool === "lit" ? "hand" : "lit"; }      // in 3D gibt es nur das Licht-Werkzeug (an/aus)
   VW.tool = t; if (VW.view) { VW.view.pendA = null; VW.view.cur = null; }
   if (t === "dim" && VW.view && !VW.view.o.mm()) toast("Kein Maßstab bekannt: bekannte Strecke messen (z. B. eine 3-m-Traverse) und „Eichen“ tippen");
   viewerUi();
@@ -1137,29 +1147,59 @@ function viewer3d(on) {
   VW.mode = on ? "3d" : "2d";
   if (on && !VW.v3) {
     const st = {}; ((PV.data && PV.data.fixtures) || []).forEach((f) => (st[f.id] = f.status));
-    VW.v3 = new View3D($("#vw3d"), { geo: VW.geo[VW.cur] || null, onSlow: () => { if (VW.slowHint) return; VW.slowHint = true; toast("3D läuft zäh – unter Einstellungen „Einfache 3D-Ansicht“ einschalten oder Ebenen ausblenden"); },
-      fixtures: fix3d(), trusses: ((U.patch.plan || {}).trusses || []).filter((t) => t.x != null), color: (f) => statusColor(st[f.id] || "unknown"),
-      onTap: (f) => { if (U.check) fixtureSheet(f.id); else toast(`FID ${f.fid ?? "–"} · ${f.model} · Höhe ${fmtLen(f.z / 1000)}`); },
-      onDraw: (t) => { const i = $("#vwInfo"); if (i && VW.mode === "3d") { i.classList.remove("hidden"); const G2 = t.o.geo, n = G2 ? G2.inst.filter((x) => !G2.hidden.has(x.l)).length : 0;
+    VW.v3 = new View3D($("#vw3d"), { geo: VW.geo[VW.cur] || null, lit: (f) => VW.lit.has(f.id), onSlow: () => { if (VW.slowHint) return; VW.slowHint = true; toast("3D läuft zäh – unter Einstellungen „Einfache 3D-Ansicht“ einschalten oder Ebenen ausblenden"); },
+      fixtures: fix3d(), trusses: ((U.patch.plan || {}).trusses || []).filter((t) => t.x != null), color: (f) => (VW.tool === "lit" ? (VW.lit.has(f.id) ? "#ffc400" : "#7c8794") : statusColor(st[f.id] || "unknown")),
+      onTap: (f) => { if (VW.tool === "lit") return viewerLight(f); if (U.check) fixtureSheet(f.id); else toast(`FID ${f.fid ?? "–"} · ${f.model} · Höhe ${fmtLen(f.z / 1000)}`); },
+      onDraw: (t) => { const i = $("#vwInfo"); if (i && VW.mode === "3d" && VW.tool !== "lit") { i.classList.remove("hidden"); const G2 = t.o.geo, n = G2 ? G2.inst.filter((x) => !G2.hidden.has(x.l)).length : 0;
         i.innerHTML = `<span class="muted">Raster ${fmtLen(t.step / 1000)} · Höhe bis ${fmtLen((t.mx[2] - t.z0) / 1000)}${n ? ` · ${n} Objekte${PREF.simple3d ? " als Quader" : ""}` : ""} · ein Finger dreht, zwei schieben und zoomen</span>`; } } });
   }
+  if (VW.tool !== "lit") VW.tool = "hand";
   viewerUi(); if (on) VW.v3.draw();
 }
+// ---- Licht: Lampen im Plan antippen und anschalten (über DMX auf ihrer Adresse – ohne RDM)
+function viewerLight(f) {
+  if (VW.lit.has(f.id)) VW.lit.delete(f.id); else VW.lit.add(f.id);
+  vib("tick"); viewerLitSend(); viewerUi();
+}
+function viewerLitSend() {
+  clearTimeout(VW.tLit);
+  VW.tLit = setTimeout(async () => {
+    const ids = [...VW.lit];
+    if (!ids.length) return api("/api/simple/stop", {});
+    const r = await api("/api/simple/walk", { ids, all_on: true, interval: 0, title: "Im Plan angeschaltet" });
+    if (r && r.ok === false) toast(r.error || "Lampen lassen sich nicht anschalten", true);
+    else if (r && r.count < ids.length) toast(`${ids.length - r.count} gewählte Lampen haben keine Adresse im Plan`, true);
+  }, 80);
+}
+function viewerLitInfo() {
+  const el = $("#vwInfo"); if (!el) return; el.classList.remove("hidden");
+  const n = VW.lit.size, all = (PV.data && PV.data.fixtures) || [];
+  el.innerHTML = `<b class="vw-len">${n}</b><span class="muted">${n === 1 ? "Lampe an" : "Lampen an"} · antippen schaltet${sacnOn() ? " · sACN" : ""}</span>
+    <button class="act" id="vlAll">Alle an</button><button class="act ${n ? "amber" : ""}" id="vlOff">Alle aus</button>`;
+  $("#vlAll", el).onclick = () => { VW.lit = new Set(all.map((f) => f.id)); viewerLitSend(); viewerUi(); };
+  $("#vlOff", el).onclick = () => { VW.lit = new Set(); viewerLitSend(); viewerUi(); };
+}
 
-// Ebenen aus dem MVR ein- und ausblenden (z. B. das Gebäude weg, Traversen und Bühne an)
+// Anzeige: Striche an den Lampen (3D) und Ebenen aus dem MVR ein- und ausblenden
 function layerSheet() {
-  const G = VW.geo[VW.cur]; if (!G) return;
-  const cnt = G.layers.map(() => 0); G.inst.forEach((i) => cnt[i.l]++);
-  const order = G.layers.map((n, i) => i).filter((i) => cnt[i]).sort((a, b) => G.layers[a].localeCompare(G.layers[b], "de", { numeric: true }));
-  sheet(`<h2>Ebenen</h2><p class="muted small">Was in der Ansicht gezeichnet wird. Lampen sind immer zu sehen.</p>
-    <div class="two"><button class="btn" id="lyAll">Alle an</button><button class="btn" id="lyNone">Alle aus</button></div>
-    <div class="card list">${order.map((i) => `<label class="check lyrow"><input type="checkbox" data-ly="${i}" ${G.hidden.has(i) ? "" : "checked"}><span>${esc(G.layers[i] || "ohne Ebene")}<small>${cnt[i]} Objekte</small></span></label>`).join("")}</div>`, (b) => {
+  const G = VW.geo[VW.cur], is3 = VW.mode === "3d";
+  const cnt = G ? G.layers.map(() => 0) : []; if (G) G.inst.forEach((i) => cnt[i.l]++);
+  const order = G ? G.layers.map((n, i) => i).filter((i) => cnt[i]).sort((a, b) => G.layers[a].localeCompare(G.layers[b], "de", { numeric: true })) : [];
+  const chk = (id, on, title, sub) => `<label class="check lyrow"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span>${title}<small>${sub}</small></span></label>`;
+  sheet(`<h2>Anzeige</h2>
+    ${is3 ? `<div class="label">Lampen</div><div class="card list">${chk("lyDrop", PREF.drop !== false, "Striche zum Boden", "dünne Linie unter jeder Lampe – zeigt, wo sie über dem Boden hängt")}${chk("lyBeam", PREF.beam !== false, "Blickrichtung", "kurzer Strich in Leuchtrichtung")}</div>` : ""}
+    ${order.length > 1 ? `<div class="label">Ebenen aus dem MVR</div><div class="two"><button class="btn" id="lyAll">Alle an</button><button class="btn" id="lyNone">Alle aus</button></div>
+    <div class="card list">${order.map((i) => `<label class="check lyrow"><input type="checkbox" data-ly="${i}" ${G.hidden.has(i) ? "" : "checked"}><span>${esc(G.layers[i] || "ohne Ebene")}<small>${cnt[i]} Objekte</small></span></label>`).join("")}</div>` : ""}`, (b) => {
+    const redraw = () => { if (VW.v3) VW.v3.draw(); if (VW.view) VW.view.draw(); };
+    const d = $("#lyDrop", b); if (d) d.onchange = () => { PREF.drop = d.checked; savePref(); redraw(); };
+    const bm = $("#lyBeam", b); if (bm) bm.onchange = () => { PREF.beam = bm.checked; savePref(); redraw(); };
+    if (!G) return;
     const apply = () => { G.hidden = new Set($$("[data-ly]", b).filter((c) => !c.checked).map((c) => +c.dataset.ly));
       try { localStorage.setItem("rdm.layers." + VW.cur, JSON.stringify([...G.hidden].map((i) => G.layers[i]))); } catch (e) { /* nur Komfort */ }
-      if (VW.v3) VW.v3.draw(); if (VW.view) VW.view.draw(); };
+      redraw(); };
     $$("[data-ly]", b).forEach((c) => (c.onchange = apply));
-    $("#lyAll", b).onclick = () => { $$("[data-ly]", b).forEach((c) => (c.checked = true)); apply(); };
-    $("#lyNone", b).onclick = () => { $$("[data-ly]", b).forEach((c) => (c.checked = false)); apply(); };
+    const al = $("#lyAll", b); if (al) al.onclick = () => { $$("[data-ly]", b).forEach((c) => (c.checked = true)); apply(); };
+    const no = $("#lyNone", b); if (no) no.onclick = () => { $$("[data-ly]", b).forEach((c) => (c.checked = false)); apply(); };
   });
 }
 
@@ -1170,11 +1210,13 @@ function nodeText() {
   const ports = n.reduce((a, x) => a + (x.ports || []).length, 0);
   return n.length === 1 ? `${esc(n[0].short_name || n[0].ip)} · ${ports} ${ports === 1 ? "Universum" : "Universen"}` : `${n.length} Nodes · ${ports} Universen`;
 }
+const sacnOn = () => ((U.settings || {}).protocol || "artnet") !== "artnet";
 function statusRows() {
   const net = U.status.net || {}, busy = U.status.busy, live = liveDevs();
   const row = (id, ok, label, text, extra = "") => `<div class="srow"><button class="srowbtn" id="${id}"><span class="dot ${ok}"></span><span class="slabel">${label}</span><span class="sval">${text}</span></button>${extra}</div>`;
   return row("stWifi", net.wifi === false ? "bad" : net.ip ? "ok" : "warn", "WLAN", net.ip ? esc(net.ip) : net.wifi === false ? "nicht verbunden" : "…")
     + row("stNode", realNodes().length ? "ok" : "bad", "Node", nodeText())
+    + (sacnOn() ? row("stSacn", "ok", "sACN", `sendet · ${(U.settings || {}).sacn_targets ? "feste Adressen" : "Multicast"}`) : "")
     + row("stLamps", busy ? "warn" : live.length ? "ok" : "bad", "Lampen", busy ? esc(busy) : `${live.length} per RDM`, `<button class="mini" id="sDisc" aria-label="Lampen neu suchen">${ICON.refresh}</button>`)
     + row("stPlan", hasPlan() ? "ok" : "off", "Plan", hasPlan() ? `${esc(planName())} · ${U.patch.fixtures.length}` : canView() ? `${esc(planName())} · nur ansehen` : "kein Plan");
 }
@@ -1185,7 +1227,7 @@ function foreignWarn() {
 }
 function problemCount() { return U.check ? problems(U.check).length : null; }
 SCREENS.home = () => {
-  const pc = problemCount(), noNode = !realNodes().length && Date.now() - U.started > 6000;
+  const pc = problemCount(), noNode = !realNodes().length && Date.now() - U.started > 6000 && (U.settings || {}).protocol !== "sacn";
   const tile = (go, color, icon, title, sub, badge = "") => `<button class="tile" data-go="${go}"><span class="ticon" style="background:var(--${color});color:var(--${color}-ink)">${icon}</span>
     <span class="ttext"><span class="ttitle">${title}</span><span class="tsub">${sub}</span></span>${badge}</button>`;
   return `<div class="top"><span class="brand">RDM-Tool</span><button class="icon" data-go="tools" aria-label="Werkzeuge">${ICON.gear}</button></div>
@@ -1991,6 +2033,10 @@ SCREENS.settings = () => {
     ${tog("sVol", PREF.volkeys, "Lautstärketasten zum Weiterschalten", "beim Adressieren, in der Sichtprüfung und im Chaser von Hand")}
     ${tog("sLive", PREF.live, "Live-Prüfen", "sucht im Prüfen-Bildschirm laufend nach Lampen")}
     ${tog("s3d", PREF.simple3d, "Einfache 3D-Ansicht", "Traversen und Objekte aus dem MVR nur als Quader – für schwache Geräte und große Pläne")}
+    <div class="label">DMX-Ausgabe</div>${seg("pr", [["artnet", "Art-Net"], ["sacn", "sACN"], ["both", "Beide"]], s.protocol || "artnet")}
+    ${(s.protocol || "artnet") !== "artnet" ? `<div class="card list"><div class="srow"><span class="slabel">sACN-Ziel</span><button class="valbtn" id="sSt">${esc(s.sacn_targets ? s.sacn_targets : "Multicast (alle im Netz)")} ✎</button></div>
+      <div class="srow"><span class="slabel">Priorität</span><button class="valbtn" id="sSp">${s.sacn_priority ?? 100} ✎</button></div></div>
+      <p class="muted small">Universum 1 im Plan ist sACN-Universum 1. Über sACN laufen Testen und das Anschalten im Plan. Prüfen und Adressieren brauchen RDM und damit einen Art-Net-Node.</p>` : `<p class="muted small">Art-Net geht an alle gefundenen Nodes gleichzeitig.</p>`}
     <div class="label">Netz</div>
     <div class="card list"><div class="srow"><span class="slabel">Broadcast</span><button class="valbtn" id="sBc">${esc(s.broadcast === "auto" || !s.broadcast ? "automatisch (WLAN)" : s.broadcast)} ✎</button></div></div>
     <div class="label">RDM-Wartezeit je Anfrage</div>${seg("rt", [[1, "1 s"], [1.5, "1,5 s"], [3, "3 s"]], s.rdm_timeout)}
@@ -2004,6 +2050,12 @@ BIND.settings = (el) => {
   $("#sVol", el).onchange = (e) => { PREF.volkeys = e.target.checked; savePref(); };
   $("#sLive", el).onchange = (e) => { PREF.live = e.target.checked; savePref(); };
   $("#s3d", el).onchange = (e) => { PREF.simple3d = e.target.checked; savePref(); };
+  $$("[data-pr]", el).forEach((b) => (b.onclick = () => set({ protocol: b.dataset.pr })));
+  const st2 = $("#sSt", el); if (st2) st2.onclick = () => sheet(`<h2>sACN-Ziel</h2><p class="muted">Leer lassen für Multicast – das erreicht alle sACN-Geräte im WLAN. Wenn der Router Multicast nicht durchlässt, hier die IP-Adressen der Nodes eintragen, mehrere mit Komma getrennt.</p>
+    <input class="text" id="stIn" value="${esc((U.settings || {}).sacn_targets || "")}" placeholder="z. B. 192.168.1.50, 192.168.1.51" autocapitalize="off" inputmode="decimal"><button class="big amber" id="stOk">Speichern</button>`, (b) => {
+    $("#stOk", b).onclick = () => { const v = $("#stIn", b).value.split(/[\s,;]+/).filter(Boolean); if (v.some((x) => !/^\d+\.\d+\.\d+\.\d+$/.test(x))) return toast("Bitte IP-Adressen wie 192.168.1.50 eintragen", true); closeSheet(); set({ sacn_targets: v.join(", ") }); };
+  });
+  const sp = $("#sSp", el); if (sp) sp.onclick = async () => { const n = await askNumber("sACN-Priorität", "0 bis 200. Standard ist 100; das Pult gewinnt, wenn es höher sendet.", (U.settings || {}).sacn_priority ?? 100, 200); if (n !== null && n !== "") set({ sacn_priority: Math.min(200, +n) }); };
   $$("[data-rt]", el).forEach((b) => (b.onclick = () => set({ rdm_timeout: +b.dataset.rt })));
   $$("[data-dw]", el).forEach((b) => (b.onclick = () => set({ discovery_wait: +b.dataset.dw })));
   $("#sCk", el).onchange = (e) => set({ rdm_include_checksum: e.target.checked });

@@ -19,17 +19,34 @@ function tick() {
     }
     frames[u] = o;
   });
+  const proto = st.settings.protocol || "artnet", art = proto !== "sacn", sacn = proto !== "artnet" && canSacn();
   if (st.output_on) {
     [...st.active].forEach((pa) => {
       const fr = frames[pa]; if (!fr) return;
       const seq = (st.seq[pa] = ((st.seq[pa] || 0) % 255) + 1);
-      const pkt = buildDmx(pa, seq, fr);
-      let targets = nodesFor(pa).map((n) => n.ip);
-      if (!targets.length || st.settings.always_broadcast_dmx) targets = targets.concat(broadcastTargets());
-      [...new Set(targets)].forEach((ip) => udpSend(ip, pkt));
+      if (art) {
+        const pkt = buildDmx(pa, seq, fr);
+        let targets = nodesFor(pa).map((n) => n.ip);
+        if (!targets.length || st.settings.always_broadcast_dmx) targets = targets.concat(broadcastTargets());
+        [...new Set(targets)].forEach((ip) => udpSend(ip, pkt));
+      }
+      if (sacn) sacnSend(pa, seq, fr, false);
     });
   }
+  if (sacnLive.size && (!st.output_on || !sacn)) sacnStop();
+  else if (sacnLive.size) sacnStop((pa) => !st.active.has(pa));          // abgeschaltetes Universum loslassen
 }
+// sACN: Art-Net-Universum 0 = sACN-Universum 1 (so stimmen die Universen im Plan mit sACN überein)
+const sacnLive = new Map();
+function sacnTargets(u) { const t = String(st.settings.sacn_targets || "").split(/[\s,;]+/).filter((x) => /^\d+\.\d+\.\d+\.\d+$/.test(x)); return t.length ? t : [sacnMulticast(u)]; }
+function sacnSend(pa, seq, fr, terminate) {
+  const u = pa + (st.settings.sacn_offset ?? 1); if (u < 1 || u > 63999) return;
+  const pkt = buildSacn(u, seq, fr, SACN_CID, st.settings.node_name || "RDM-Tool", st.settings.sacn_priority ?? 100, terminate);
+  sacnTargets(u).forEach((ip) => udpSend(ip, pkt, SACN_PORT));
+  if (terminate) sacnLive.delete(pa); else sacnLive.set(pa, fr);
+}
+// Ende der Ausgabe ansagen, damit die Empfänger sofort loslassen (statt 2,5 s zu warten)
+function sacnStop(only) { [...sacnLive.entries()].filter(([pa]) => !only || only(pa)).forEach(([pa, fr]) => { for (let i = 0; i < 3; i++) sacnSend(pa, (st.seq[pa] = ((st.seq[pa] || 0) % 255) + 1), fr, true); }); if (!only) sacnLive.clear(); }
 let tickTimer = null;
 function startTick() { clearInterval(tickTimer); tickTimer = setInterval(tick, Math.round(1000 / Math.max(1, Math.min(44, st.settings.fps || 30)))); }
 

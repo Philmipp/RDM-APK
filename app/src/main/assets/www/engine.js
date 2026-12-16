@@ -16,10 +16,11 @@ const B64 = {
   enc(u8) { let s = ""; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return btoa(s); },
   dec(b) { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; },
 };
-function udpSend(ip, u8) {
-  if (NET) NET.send(ip, B64.enc(u8));
-  else if (window.__devSend) window.__devSend(ip, u8); // Entwicklung im Browser über Relay
+function udpSend(ip, u8, port) {
+  if (NET) { if (port && port !== 6454) { if (NET.sendTo) NET.sendTo(ip, port, B64.enc(u8)); } else NET.send(ip, B64.enc(u8)); }
+  else if (window.__devSend) window.__devSend(ip, u8, port); // Entwicklung im Browser über Relay
 }
+const canSacn = () => !NET || !!NET.sendTo;
 let _ni = {}, _niT = 0;
 function netInfo() {
   if (Date.now() - _niT < 1000) return _ni;
@@ -59,6 +60,20 @@ function buildDmx(pa, seq, data) {
   const [net, sub] = splitPA(pa), b = anHdr(OP.DMX, 18 + 512);
   b[12] = seq & 255; b[14] = sub; b[15] = net; b[16] = 2; b[17] = 0; b.set(data.subarray(0, 512), 18); return b;
 }
+// sACN (E1.31): ein Universum als Datenpaket, UDP 5568, Multicast 239.255.<hi>.<lo>
+const SACN_PORT = 5568;
+function buildSacn(universe, seq, data, cid, name, priority, terminate) {
+  const b = new Uint8Array(638), w16 = (o, v) => { b[o] = (v >> 8) & 255; b[o + 1] = v & 255; };
+  w16(0, 0x0010); w16(2, 0); b.set([0x41, 0x53, 0x43, 0x2d, 0x45, 0x31, 0x2e, 0x31, 0x37, 0, 0, 0], 4);
+  w16(16, 0x7000 | (638 - 16)); b[21] = 4; b.set(cid, 22);                       // Root: Vektor 4, Absender-Kennung
+  w16(38, 0x7000 | (638 - 38)); b[43] = 2;                                         // Framing: Vektor 2
+  const nm = new TextEncoder().encode(name).subarray(0, 63); b.set(nm, 44);
+  b[108] = Math.max(0, Math.min(200, priority | 0)); w16(109, 0); b[111] = seq & 255; b[112] = terminate ? 0x40 : 0; w16(113, universe);
+  w16(115, 0x7000 | (638 - 115)); b[117] = 2; b[118] = 0xa1; w16(119, 0); w16(121, 1); w16(123, 513); b[125] = 0;   // DMP, Startcode 0
+  b.set(data.subarray(0, 512), 126);
+  return b;
+}
+const sacnMulticast = (u) => `239.255.${(u >> 8) & 255}.${u & 255}`;
 function buildTodRequest(pa) { const [net, sub] = splitPA(pa), b = anHdr(OP.TODREQ, 56); b[21] = net; b[22] = 0; b[23] = 1; b[24] = sub; return b; }
 function buildTodControl(pa, cmd = 1) { const [net, sub] = splitPA(pa), b = anHdr(OP.TODCTRL, 24); b[21] = net; b[22] = cmd; b[23] = sub; return b; }
 function buildArtRdm(pa, rdm) { const [net, sub] = splitPA(pa), b = anHdr(OP.RDM, 24 + rdm.length); b[12] = 1; b[21] = net; b[23] = sub; b.set(rdm, 24); return b; }
@@ -627,7 +642,9 @@ async function mvrGeometry(z, inst) {
 
 // ---------------------------------------------------------------- Zustand & Persistenz
 const DEFAULT_SETTINGS = { broadcast: "auto", extra_broadcasts: [], fps: 30, rdm_timeout: 1.5, rdm_retries: 2, rdm_include_checksum: true,
-  discovery_wait: 4, always_broadcast_dmx: false, answer_artpoll: true, node_name: "RDM-Tool App", bind_ip: "WLAN" };
+  discovery_wait: 4, always_broadcast_dmx: false, answer_artpoll: true, node_name: "RDM-Tool App", bind_ip: "WLAN",
+  protocol: "artnet", sacn_priority: 100, sacn_targets: "", sacn_offset: 1 };          // protocol: artnet | sacn | both
+const SACN_CID = (() => { let c = STORE.get("sacn_cid"); if (!Array.isArray(c) || c.length !== 16) { c = Array.from({ length: 16 }, () => Math.floor(Math.random() * 256)); STORE.set("sacn_cid", c); } return Uint8Array.from(c); })();
 const SRC_UID = (() => { let u = STORE.get("src_uid"); if (!u) { u = "7FF0:" + [0, 0, 0, 0].map(() => hex2(Math.floor(Math.random() * 256))).join(""); STORE.set("src_uid", u); } return u; })();
 const st = {
   settings: { ...DEFAULT_SETTINGS, ...(STORE.get("settings") || {}) }, nodes: {}, devices: {}, output_on: false, blackout: false,
@@ -1349,17 +1366,34 @@ function tick() {
     }
     frames[u] = o;
   });
+  const proto = st.settings.protocol || "artnet", art = proto !== "sacn", sacn = proto !== "artnet" && canSacn();
   if (st.output_on) {
     [...st.active].forEach((pa) => {
       const fr = frames[pa]; if (!fr) return;
       const seq = (st.seq[pa] = ((st.seq[pa] || 0) % 255) + 1);
-      const pkt = buildDmx(pa, seq, fr);
-      let targets = nodesFor(pa).map((n) => n.ip);
-      if (!targets.length || st.settings.always_broadcast_dmx) targets = targets.concat(broadcastTargets());
-      [...new Set(targets)].forEach((ip) => udpSend(ip, pkt));
+      if (art) {
+        const pkt = buildDmx(pa, seq, fr);
+        let targets = nodesFor(pa).map((n) => n.ip);
+        if (!targets.length || st.settings.always_broadcast_dmx) targets = targets.concat(broadcastTargets());
+        [...new Set(targets)].forEach((ip) => udpSend(ip, pkt));
+      }
+      if (sacn) sacnSend(pa, seq, fr, false);
     });
   }
+  if (sacnLive.size && (!st.output_on || !sacn)) sacnStop();
+  else if (sacnLive.size) sacnStop((pa) => !st.active.has(pa));          // abgeschaltetes Universum loslassen
 }
+// sACN: Art-Net-Universum 0 = sACN-Universum 1 (so stimmen die Universen im Plan mit sACN überein)
+const sacnLive = new Map();
+function sacnTargets(u) { const t = String(st.settings.sacn_targets || "").split(/[\s,;]+/).filter((x) => /^\d+\.\d+\.\d+\.\d+$/.test(x)); return t.length ? t : [sacnMulticast(u)]; }
+function sacnSend(pa, seq, fr, terminate) {
+  const u = pa + (st.settings.sacn_offset ?? 1); if (u < 1 || u > 63999) return;
+  const pkt = buildSacn(u, seq, fr, SACN_CID, st.settings.node_name || "RDM-Tool", st.settings.sacn_priority ?? 100, terminate);
+  sacnTargets(u).forEach((ip) => udpSend(ip, pkt, SACN_PORT));
+  if (terminate) sacnLive.delete(pa); else sacnLive.set(pa, fr);
+}
+// Ende der Ausgabe ansagen, damit die Empfänger sofort loslassen (statt 2,5 s zu warten)
+function sacnStop(only) { [...sacnLive.entries()].filter(([pa]) => !only || only(pa)).forEach(([pa, fr]) => { for (let i = 0; i < 3; i++) sacnSend(pa, (st.seq[pa] = ((st.seq[pa] || 0) % 255) + 1), fr, true); }); if (!only) sacnLive.clear(); }
 let tickTimer = null;
 function startTick() { clearInterval(tickTimer); tickTimer = setInterval(tick, Math.round(1000 / Math.max(1, Math.min(44, st.settings.fps || 30)))); }
 

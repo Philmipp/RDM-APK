@@ -32,7 +32,7 @@ const NAPP = window.NativeApp || null;
 const UPD = window.NativeUpdate || null;
 
 // ------------------------------------------------------------ Einstellungen der Oberfläche
-const PREF = (() => { try { return { theme: "auto", vibrate: true, volkeys: true, live: true, simple3d: false, ...JSON.parse(localStorage.getItem("rdm.ui") || "{}") }; } catch (e) { return { theme: "auto", vibrate: true, volkeys: true, live: true }; } })();
+const PREF = (() => { try { return { theme: "auto", vibrate: true, volkeys: true, live: true, simple3d: false, drop: true, beam: true, ...JSON.parse(localStorage.getItem("rdm.ui") || "{}") }; } catch (e) { return { theme: "auto", vibrate: true, volkeys: true, live: true }; } })();
 function savePref() { try { localStorage.setItem("rdm.ui", JSON.stringify(PREF)); } catch (e) { /* egal */ } }
 
 const U = {
@@ -53,7 +53,7 @@ const ws = new WebSocket("ws://app/ws");
 const WSH = []; // weitere Empfänger (z. B. DMX-Monitor)
 ws.onmessage = (ev) => {
   const m = JSON.parse(ev.data), d = m.data;
-  if (m.type === "snapshot") { U.status = d.status; U.nodes = d.nodes; U.devices = d.devices; U.patch = d.patch; U.log = d.log || []; refresh("all"); maybeAutoDiscover(); }
+  if (m.type === "snapshot") { U.status = d.status; U.nodes = d.nodes; U.devices = d.devices; U.patch = d.patch; U.log = d.log || []; if (d.settings) U.settings = d.settings; refresh("all"); maybeAutoDiscover(); }
   else if (m.type === "status") { const was = U.status.busy; U.status = d; refresh("status"); if (was && !d.busy) busyDone(); }
   else if (m.type === "nodes") { U.nodes = d; refresh("nodes"); maybeAutoDiscover(); }
   else if (m.type === "devices") { U.devices = d; refresh("devices"); }

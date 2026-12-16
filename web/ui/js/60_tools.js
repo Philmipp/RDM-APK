@@ -244,6 +244,10 @@ SCREENS.settings = () => {
     ${tog("sVol", PREF.volkeys, "Lautstärketasten zum Weiterschalten", "beim Adressieren, in der Sichtprüfung und im Chaser von Hand")}
     ${tog("sLive", PREF.live, "Live-Prüfen", "sucht im Prüfen-Bildschirm laufend nach Lampen")}
     ${tog("s3d", PREF.simple3d, "Einfache 3D-Ansicht", "Traversen und Objekte aus dem MVR nur als Quader – für schwache Geräte und große Pläne")}
+    <div class="label">DMX-Ausgabe</div>${seg("pr", [["artnet", "Art-Net"], ["sacn", "sACN"], ["both", "Beide"]], s.protocol || "artnet")}
+    ${(s.protocol || "artnet") !== "artnet" ? `<div class="card list"><div class="srow"><span class="slabel">sACN-Ziel</span><button class="valbtn" id="sSt">${esc(s.sacn_targets ? s.sacn_targets : "Multicast (alle im Netz)")} ✎</button></div>
+      <div class="srow"><span class="slabel">Priorität</span><button class="valbtn" id="sSp">${s.sacn_priority ?? 100} ✎</button></div></div>
+      <p class="muted small">Universum 1 im Plan ist sACN-Universum 1. Über sACN laufen Testen und das Anschalten im Plan. Prüfen und Adressieren brauchen RDM und damit einen Art-Net-Node.</p>` : `<p class="muted small">Art-Net geht an alle gefundenen Nodes gleichzeitig.</p>`}
     <div class="label">Netz</div>
     <div class="card list"><div class="srow"><span class="slabel">Broadcast</span><button class="valbtn" id="sBc">${esc(s.broadcast === "auto" || !s.broadcast ? "automatisch (WLAN)" : s.broadcast)} ✎</button></div></div>
     <div class="label">RDM-Wartezeit je Anfrage</div>${seg("rt", [[1, "1 s"], [1.5, "1,5 s"], [3, "3 s"]], s.rdm_timeout)}
@@ -257,6 +261,12 @@ BIND.settings = (el) => {
   $("#sVol", el).onchange = (e) => { PREF.volkeys = e.target.checked; savePref(); };
   $("#sLive", el).onchange = (e) => { PREF.live = e.target.checked; savePref(); };
   $("#s3d", el).onchange = (e) => { PREF.simple3d = e.target.checked; savePref(); };
+  $$("[data-pr]", el).forEach((b) => (b.onclick = () => set({ protocol: b.dataset.pr })));
+  const st2 = $("#sSt", el); if (st2) st2.onclick = () => sheet(`<h2>sACN-Ziel</h2><p class="muted">Leer lassen für Multicast – das erreicht alle sACN-Geräte im WLAN. Wenn der Router Multicast nicht durchlässt, hier die IP-Adressen der Nodes eintragen, mehrere mit Komma getrennt.</p>
+    <input class="text" id="stIn" value="${esc((U.settings || {}).sacn_targets || "")}" placeholder="z. B. 192.168.1.50, 192.168.1.51" autocapitalize="off" inputmode="decimal"><button class="big amber" id="stOk">Speichern</button>`, (b) => {
+    $("#stOk", b).onclick = () => { const v = $("#stIn", b).value.split(/[\s,;]+/).filter(Boolean); if (v.some((x) => !/^\d+\.\d+\.\d+\.\d+$/.test(x))) return toast("Bitte IP-Adressen wie 192.168.1.50 eintragen", true); closeSheet(); set({ sacn_targets: v.join(", ") }); };
+  });
+  const sp = $("#sSp", el); if (sp) sp.onclick = async () => { const n = await askNumber("sACN-Priorität", "0 bis 200. Standard ist 100; das Pult gewinnt, wenn es höher sendet.", (U.settings || {}).sacn_priority ?? 100, 200); if (n !== null && n !== "") set({ sacn_priority: Math.min(200, +n) }); };
   $$("[data-rt]", el).forEach((b) => (b.onclick = () => set({ rdm_timeout: +b.dataset.rt })));
   $$("[data-dw]", el).forEach((b) => (b.onclick = () => set({ discovery_wait: +b.dataset.dw })));
   $("#sCk", el).onchange = (e) => set({ rdm_include_checksum: e.target.checked });

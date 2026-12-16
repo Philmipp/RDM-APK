@@ -28,7 +28,7 @@ DEV_JS = """
   function conn() { ws = new WebSocket("ws://" + location.host + "/relay"); ws.onopen = () => { while (q.length) ws.send(q.shift()); };
     ws.onmessage = (e) => window.__udpBatch && window.__udpBatch(JSON.parse(e.data)); ws.onclose = () => setTimeout(conn, 500); }
   const RealWS = window.WebSocket; window.__RealWS = RealWS; conn();
-  window.__devSend = (ip, u8) => { let s = ""; for (const c of u8) s += String.fromCharCode(c); const m = JSON.stringify([ip, btoa(s)]); ws && ws.readyState === 1 ? ws.send(m) : q.push(m); };
+  window.__devSend = (ip, u8, port) => { let s = ""; for (const c of u8) s += String.fromCharCode(c); const m = JSON.stringify([ip, btoa(s), port || 6454]); ws && ws.readyState === 1 ? ws.send(m) : q.push(m); };
   window.__devNet = () => ({ wifi: true, ip: "%s", broadcast: "%s", iface: "dev-relay" });
 })();
 """ % (a.bind, a.broadcast)
@@ -58,8 +58,8 @@ async def relay(request):
     try:
         async for msg in ws:
             if msg.type == WSMsgType.TEXT:
-                ip, b64 = json.loads(msg.data)
-                sock.sendto(base64.b64decode(b64), (ip, 6454))
+                ip, b64, *rest = json.loads(msg.data)
+                sock.sendto(base64.b64decode(b64), (ip, int(rest[0]) if rest else 6454))
     finally:
         task.cancel()
         sock.close()

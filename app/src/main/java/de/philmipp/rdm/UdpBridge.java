@@ -27,6 +27,8 @@ import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.MulticastSocket;
+import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
@@ -44,6 +46,8 @@ public class UdpBridge {
     private final WebView web;
     private final WifiManager.MulticastLock mlock;
     private DatagramSocket sock;
+    private MulticastSocket msock;
+    private String mIface;
     private Thread rx;
     private volatile boolean closed = false;
     private volatile Network network;
@@ -141,6 +145,47 @@ public class UdpBridge {
         }
     }
 
+    /**
+     * Wie send(), aber an einen anderen Port – für sACN (UDP 5568).
+     * Multicast (239.x) geht über einen eigenen Socket, der fest auf das WLAN zeigt:
+     * so kommt es auch an, wenn der Access Point kein Gateway vergibt.
+     */
+    @JavascriptInterface
+    public void sendTo(String ip, int port, String b64) {
+        if (port < 1 || port > 65535) return;
+        try {
+            byte[] d = Base64.decode(b64, Base64.NO_WRAP);
+            InetAddress to = InetAddress.getByName(ip);
+            DatagramSocket s = to.isMulticastAddress() ? multicast() : sock;
+            if (s == null) return;
+            s.send(new DatagramPacket(d, d.length, to, port));
+        } catch (Exception ignored) {
+            // Netz weg o. ä. – nächster Versuch beim nächsten Frame
+        }
+    }
+
+    private synchronized MulticastSocket multicast() {
+        LinkProperties lp = link;
+        String name = lp == null ? null : lp.getInterfaceName();
+        if (msock != null && name != null && name.equals(mIface)) return msock;
+        if (msock != null) { msock.close(); msock = null; }
+        try {
+            MulticastSocket m = new MulticastSocket();
+            m.setTimeToLive(4);
+            Network n = network;
+            if (n != null) { try { n.bindSocket(m); } catch (Exception ignored) { } }
+            if (name != null) {
+                NetworkInterface ni = NetworkInterface.getByName(name);
+                if (ni != null) m.setNetworkInterface(ni);
+            }
+            msock = m;
+            mIface = name;
+        } catch (Exception ignored) {
+            msock = null;
+        }
+        return msock;
+    }
+
     private void loop() {
         byte[] buf = new byte[2048];
         while (!closed) {
@@ -185,6 +230,7 @@ public class UdpBridge {
     void close() {
         closed = true;
         if (sock != null) sock.close();
+        if (msock != null) msock.close();
         if (mlock.isHeld()) mlock.release();
     }
 
