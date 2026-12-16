@@ -10,7 +10,8 @@ async function planSheet() {
   sheet(`<h2>Plan</h2>
     ${cur ? `<div class="card plancur"><div><b>${esc(cur.name)}</b><span class="muted">${cur.count} Lampen · ist geladen</span></div><button class="mini" id="pRen" aria-label="Umbenennen">${svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>', 20)}</button></div>`
       : `<p class="muted">Kein Plan geladen. Ohne Plan setzt Adressieren Modus und Startadresse direkt, Testen läuft nach Strang oder Adresse.</p>`}
-    <button class="big amber" id="pFile">Plan laden <small>· PDF, CSV oder MVR</small></button>
+    ${cur && canView() ? `<button class="big amber" id="pView">Plan ansehen <small>· messen, markieren${fix3d().length >= 2 ? ", 3D" : ""}</small></button>` : ""}
+    <button class="big ${cur && canView() ? "dark" : "amber"}" id="pFile">Plan laden <small>· PDF, CSV oder MVR</small></button>
     <button class="big dark" id="pPaste">Liste als Text einfügen</button>
     ${window.DEMO_CSV ? '<button class="big dark" id="pDemo">Beispiel: Messestand</button>' : ""}
     ${others.length ? `<h3>Gespeicherte Pläne</h3>${others.map((p) => `<div class="prow"><button class="rowbtn" data-open="${p.id}"><b>${esc(p.name)}</b><small>${p.count} Lampen · ${fmtDate(p.updated)}</small></button>
@@ -19,6 +20,7 @@ async function planSheet() {
     ${cur ? `<div class="two"><button class="btn" id="pCsv">${ICON.share} Als CSV teilen</button><button class="btn" id="pClose">Ohne Plan</button></div>` : ""}
     <p class="muted small">PDF: Lichtplan mit Beschriftung je Lampe (Typ, Universum/Adresse wie 1/121, FID). CSV: Spalten FID; Lampe; Mode; Adresse (z. B. 1.121); Kanäle. Jeder geladene Plan bleibt gespeichert – so lassen sich Stände zu Hause vorbereiten.</p>`, (b) => {
     $("#pFile", b).onclick = () => { closeSheet(); $("#file").click(); };
+    const pv = $("#pView", b); if (pv) pv.onclick = () => { closeSheet(); openViewer(); };
     $("#pPaste", b).onclick = pasteSheet;
     const d = $("#pDemo", b); if (d) d.onclick = async () => { closeSheet(); if (await importCsv(window.DEMO_CSV, "Beispiel Messestand")) { if (window.__demoBg) await window.__demoBg(); planChanged(); } };
     $$("[data-open]", b).forEach((x) => (x.onclick = async () => {
@@ -84,12 +86,28 @@ async function loadPlanFile(file) {
   if (/^PK/.test(text)) return toast("Diese Datei ist kein CSV – bitte als CSV (Trennzeichen ;) speichern", true);
   if (await importCsv(text, file.name)) planChanged();
 }
+// Plan-PDF samt Format/Maßstab zum Plan legen (für „Plan ansehen“)
+async function keepPdf(res) {
+  const inf = res.info || {};
+  await api("/api/simple/plan_scale", { mm: inf.mm || 0, src: inf.src || "", text: inf.text || "", format: inf.format || "", note: inf.note || "" });
+  if (!res.bytes) return;
+  sheet(`<h2>Plan wird gespeichert …</h2>${spinner("Damit du ihn später groß ansehen kannst.")}`);
+  const ok = await storePdf(res.bytes, { page: res.page, w: res.pageW, h: res.pageH });
+  closeSheet();
+  if (!ok) toast("Das Plan-PDF passt nicht in den Speicher – groß ansehen geht bis zum Schließen der App", true);
+}
 async function importPdf(file) {
   sheet(`<h2>PDF wird gelesen …</h2>${spinner(esc(file.name))}`);
   let res;
   try { res = await window.PdfPlan.readPdf(new Uint8Array(await file.arrayBuffer()), "lib/"); }
   catch (e) { closeSheet(); return toast("PDF nicht lesbar: " + (e.message || e), true); }
-  if (!res || !res.fixtures.length) { closeSheet(); return toast((res && res.error) || "Im PDF keine Lampen mit DMX-Adresse (z. B. 1/121) gefunden", true); }
+  if (!res || !res.fixtures.length) {
+    closeSheet();
+    if (!res || !res.bytes) return toast((res && res.error) || "Im PDF keine Lampen mit DMX-Adresse (z. B. 1/121) gefunden", true);
+    if (!(await ask("Keine DMX-Adressen im Plan", "Prüfen und Adressieren gehen mit diesem Plan nicht. Du kannst ihn aber ansehen, Maß nehmen und markieren.", "Nur zum Ansehen laden"))) return;
+    await api("/api/simple/new_empty", { name: file.name.replace(/\.pdf$/i, "") });
+    await keepPdf(res); U.patch = await api("/api/patch"); planChanged(); return openViewer();
+  }
   const fids = res.fixtures.filter((f) => f.fid != null).map((f) => f.fid), noFid = res.fixtures.length - fids.length;
   const cnt = {}; fids.forEach((f) => (cnt[f] = (cnt[f] || 0) + 1));
   const dup = Object.values(cnt).filter((n) => n > 1).length;
@@ -109,6 +127,7 @@ function pdfImportSheet(file, res, off, info) {
     <p class="muted small">Tippe auf einen Typ, den du nicht brauchst (z. B. Hauslicht) – er wird nicht übernommen.</p>
     <div class="card list">${types.map((t) => `<button class="srow tyrow" data-ty="${esc(t.model)}"><span class="sval left"><b>${t.count}×</b> ${esc(t.model)}</span><span class="muted">${t.footprint ? t.footprint + "ch" : "?"}</span><span class="tyx">${ICON.x}</span></button><button class="mini tyren" data-tren="${esc(t.model)}" aria-label="${esc(t.model)} umbenennen">${svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>', 18)}</button>`).join("")}</div>
     <p class="muted small">${fids.length ? `FID ${Math.min(...fids)}–${Math.max(...fids)} · ` : ""}Universen ${[...new Set(res.fixtures.map((f) => f.universe))].sort((a, b) => a - b).join(", ")}${noFid ? ` · ${noFid} ohne FID` : ""}${dup ? ` · ${dup} FIDs doppelt` : ""}. Kanalzahl aus den Adressabständen geschätzt.</p>
+    ${res.info && (res.info.format || res.info.text) ? `<p class="muted small"><b>${esc([res.info.format, res.info.text ? "Maßstab " + res.info.text : ""].filter(Boolean).join(" · "))}</b>${res.info.note ? " – " + esc(res.info.note) : ""}</p>` : ""}
     <label class="check"><input type="checkbox" id="pdfBg" checked><span>Zeichnung als Hintergrund im Plan zeigen</span></label>
     <button class="big amber" id="pdfOk">Als Plan übernehmen</button><button class="big dark" id="pdfNo">Abbrechen</button>`, (b) => {
     draw(b);
@@ -135,6 +154,7 @@ function pdfImportSheet(file, res, off, info) {
         try { const bg = await window.PdfPlan.renderBg(use); if (bg) await api("/api/simple/plan_bg", bg); }
         catch (e) { toast("Zeichnung nicht übernommen: " + (e.message || e), true); }
       }
+      await keepPdf(res);
       closeSheet(); planChanged();
     };
   });

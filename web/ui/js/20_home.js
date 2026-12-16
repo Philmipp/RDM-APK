@@ -11,7 +11,7 @@ function statusRows() {
   return row("stWifi", net.wifi === false ? "bad" : net.ip ? "ok" : "warn", "WLAN", net.ip ? esc(net.ip) : net.wifi === false ? "nicht verbunden" : "…")
     + row("stNode", realNodes().length ? "ok" : "bad", "Node", nodeText())
     + row("stLamps", busy ? "warn" : live.length ? "ok" : "bad", "Lampen", busy ? esc(busy) : `${live.length} per RDM`, `<button class="mini" id="sDisc" aria-label="Lampen neu suchen">${ICON.refresh}</button>`)
-    + row("stPlan", hasPlan() ? "ok" : "off", "Plan", hasPlan() ? `${esc(planName())} · ${U.patch.fixtures.length}` : "kein Plan");
+    + row("stPlan", hasPlan() ? "ok" : "off", "Plan", hasPlan() ? `${esc(planName())} · ${U.patch.fixtures.length}` : canView() ? `${esc(planName())} · nur ansehen` : "kein Plan");
 }
 function foreignWarn() {
   const f = (U.status.foreign || []).filter((x) => x.conflict);
@@ -31,6 +31,7 @@ SCREENS.home = () => {
     ${tile("check", "green", ICON.check, "Prüfen", hasPlan() ? "Verkabelung &amp; Adressen" : "braucht einen Plan", pc ? `<span class="badge">${pc}</span>` : pc === 0 ? `<span class="badge ok">✓</span>` : "")}
     ${tile("addr", "amber", ICON.hash, "Adressieren", hasPlan() ? (hasPos() ? "Lampe blinkt, im Plan antippen" : "Lampe blinkt, FID tippen") : "Modus &amp; Adresse setzen")}
     ${tile("test", "blue", ICON.bulb, "Testen", "Chaser, Anleuchten")}
+    ${canView() ? `<button class="btn wide" id="sView">${VICON.ruler} Plan ansehen <small class="muted">· messen, markieren${fix3d().length >= 2 ? ", 3D" : ""}</small></button>` : ""}
     <div class="two"><button class="btn" id="sPlanBtn">${ICON.plan} ${hasPlan() ? "Plan" : "Plan laden"}</button><button class="btn" data-go="tools">${ICON.gear} Werkzeuge</button></div>`;
 };
 function bindStatus(el) {
@@ -47,6 +48,7 @@ function bindStatus(el) {
 BIND.home = (el) => {
   bindStatus(el); bindUpd();
   $("#sPlanBtn", el).onclick = planSheet;
+  const sv = $("#sView", el); if (sv) sv.onclick = openViewer;
 };
 REFRESH.home = (what) => {
   if (what === "status") { const c = $("#sStatus"); if (c) { c.innerHTML = statusRows(); bindStatus(c); } return; }

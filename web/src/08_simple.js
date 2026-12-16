@@ -133,7 +133,7 @@ function projStore() {
 function projNew(name) {
   const id = "p" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
   name = String(name || "Plan").replace(/\.(csv|txt|mvr|pdf)$/i, "").slice(0, 60) || "Plan";
-  delete st.patch.plan.bg;
+  delete st.patch.plan.bg; delete st.patch.plan.pdf;
   st.patch.plan.source = name;
   PROJ.list.unshift({ id, name, count: st.patch.fixtures.length, created: Date.now(), updated: Date.now() });
   PROJ.cur = id; projIndex(); savePatch(); STORE.set("proj_" + id, st.patch);
@@ -155,6 +155,9 @@ function projAPI(a, b) {
   if (a === "project_close") { projStore(); PROJ.cur = null; projIndex(); projLoad({ model_slots: st.patch.model_slots, model_presets: st.patch.model_presets }); return { ok: true }; }
   if (a === "project_rename") { const e = PROJ.list.find((p) => p.id === b.id); if (!e) return [404, { ok: false }]; e.name = String(b.name || "").trim().slice(0, 60) || e.name; if (b.id === PROJ.cur) { st.patch.plan.source = e.name; savePatch(); } projIndex(); return { ok: true }; }
   if (a === "project_delete") {
+    const old = STORE.get("proj_" + b.id), nPdf = (old && old.plan && old.plan.pdf && old.plan.pdf.n) || 0;
+    for (let i = 0; i < nPdf; i++) STORE.set(`pdf_${b.id}_${i}`, null);
+    STORE.set("marks_" + b.id, null); STORE.set("prev_" + b.id, null);
     PROJ.list = PROJ.list.filter((p) => p.id !== b.id); STORE.set("proj_" + b.id, null); STORE.set("bg_" + b.id, null);
     if (PROJ.cur === b.id) { PROJ.cur = null; projLoad({ model_slots: st.patch.model_slots, model_presets: st.patch.model_presets }); }
     projIndex(); return { ok: true };
@@ -166,6 +169,29 @@ function projAPI(a, b) {
     const r = { x0: +b.x0 || 0, y0: +b.y0 || 0, w: +b.w, h: +b.h };
     STORE.set("bg_" + PROJ.cur, { data: String(b.data), ...r });
     st.patch.plan.bg = { ...r, v: Date.now() }; savePatch();
+    return { ok: true };
+  }
+  // Plan ohne Lampen (PDF ohne DMX-Adressen): nur zum Ansehen, Messen, Markieren
+  if (a === "new_empty") { projStore(); st.patch.fixtures = []; st.patch.plan = {}; projNew(b.name || "Plan"); return { ok: true, project: PROJ.cur }; }
+  if (a === "plan_pdf" || a === "plan_scale" || a === "marks" || a === "plan_prev") {
+    if (!PROJ.cur) return [400, { ok: false, error: "Kein Plan geladen" }];
+    // kleines Vorschaubild der ganzen Seite: ist beim Öffnen sofort da, bis das PDF scharf gezeichnet ist
+    if (a === "plan_prev") { if (b.data === undefined) return { ok: true, data: STORE.get("prev_" + PROJ.cur) || "" }; STORE.set("prev_" + PROJ.cur, String(b.data)); return { ok: true }; }
+    if (a === "plan_scale") {
+      const mm = +b.mm > 0 ? +b.mm : 0, old = st.patch.plan.scale || {};
+      st.patch.plan.scale = { mm, src: mm ? String(b.src || "hand") : "", text: mm ? String(b.text || "") : "", format: String(b.format || old.format || ""), note: String(b.note || "") };
+      savePatch(); return { ok: true, scale: st.patch.plan.scale };
+    }
+    if (a === "marks") {
+      if (b.marks === undefined) return { ok: true, marks: STORE.get("marks_" + PROJ.cur) || [] };
+      STORE.set("marks_" + PROJ.cur, Array.isArray(b.marks) ? b.marks : []); return { ok: true };
+    }
+    // Plan-PDF in Stücken (Base64) ablegen bzw. lesen – für die scharfe Plan-Ansicht
+    if (b.data === undefined) return { ok: true, data: STORE.get(`pdf_${PROJ.cur}_${+b.i || 0}`) || "" };
+    const key = `pdf_${PROJ.cur}_${+b.i || 0}`, data = String(b.data);
+    STORE.set(key, data);
+    if ((STORE.get(key) || "").length !== data.length) { STORE.set(key, null); delete st.patch.plan.pdf; return { ok: false, error: "Speicher voll" }; }
+    if (+b.i === +b.n - 1) { st.patch.plan.pdf = { n: +b.n, size: +b.size || 0, page: +b.page || 1, w: +b.w || 0, h: +b.h || 0, v: Date.now() }; savePatch(); }
     return { ok: true };
   }
   return null;
@@ -202,14 +228,16 @@ async function simpleAPI(a, b) {
     const c = runCheck(), byId = new Map(st.patch.fixtures.map((f) => [f.id, f])), off = (st.patch.plan && st.patch.plan.universe_offset) || 0;
     const out = [];
     c.fixtures.forEach((r) => { const f = byId.get(r.id); if (!f || f.x == null || f.y == null) return;
-      out.push({ id: r.id, fid: r.fid, name: f.name, model: r.model, x: f.x, y: f.y, u: f.universe - off, address: f.address, footprint: f.footprint, status: r.status, msg: r.msg || "",
+      out.push({ id: r.id, fid: r.fid, name: f.name, model: r.model, x: f.x, y: st.patch.plan.yup ? -f.y : f.y, z: f.z, u: f.universe - off, address: f.address, footprint: f.footprint, status: r.status, msg: r.msg || "",
         uid: r.uid || null, sel: b.model ? sameFamily(r.model, b.model) : false }); });
     const sel = out.filter((f) => f.sel), good = (f) => f.status === "ok" || f.status === "visual_ok";
     return { ok: true, cur: PROJ.cur, bg: st.patch.plan.bg || null, fixtures: out, total: out.length, good: out.filter(good).length, sel_total: sel.length, sel_ok: sel.filter(good).length };
   }
   if (a === "import") {
-    try { projStore(); const n = parseCsv(b.csv || "", b.universe_offset ?? -1, true); projNew(b.name || "Plan"); return { ok: true, count: n, project: PROJ.cur }; }
-    catch (e) { return [400, { ok: false, error: e.message }]; }
+    projStore();
+    const keep = st.patch.plan; st.patch.plan = {};          // Zeichnung, Maßstab, Traversen des vorigen Plans nicht mitnehmen
+    try { const n = parseCsv(b.csv || "", b.universe_offset ?? -1, true); projNew(b.name || "Plan"); return { ok: true, count: n, project: PROJ.cur }; }
+    catch (e) { st.patch.plan = keep; return [400, { ok: false, error: e.message }]; }
   }
   if (a === "import_mvr") {
     projStore();

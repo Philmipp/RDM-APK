@@ -3,6 +3,7 @@ SCREENS.tools = () => {
   const row = (go, icon, title, sub) => `<button class="trow" data-go="${go}"><span class="tricon">${icon}</span><span class="ttext"><b>${title}</b><small>${sub}</small></span>${ICON.next}</button>`;
   return header("Werkzeuge") + `<div class="card tlist">
       ${row("devices", ICON.lamp, "Lampen", `${liveDevs().length} per RDM · Details, Temperatur, Stunden`)}
+      ${canView() ? `<button class="trow" id="tView"><span class="tricon">${VICON.ruler}</span><span class="ttext"><b>Plan ansehen</b><small>Zeichnung groß, Maß nehmen, markieren${fix3d().length >= 2 ? ", 3D" : ""}</small></span>${ICON.next}</button>` : ""}
       ${row("stock", ICON.list, "Lampenliste", (U.patch.fixtures || []).length ? `Typen, Anzahl und Modus aus dem Plan` : "Erst einen Plan laden")}
       ${row("dmx", ICON.sliders, "DMX-Kanäle", "Einzelne Kanäle setzen und ansehen")}
       ${row("abbau", ICON.box, "Abbau", "Lampen fürs Lager zurücksetzen")}
@@ -14,7 +15,7 @@ SCREENS.tools = () => {
     ${UPD ? updCard() : ""}
     ${UPD ? `<button class="btn wide" id="tUpd">${ICON.refresh} Nach Updates suchen</button>` : ""}`;
 };
-BIND.tools = (el) => { const u = $("#tUpd", el); if (u) u.onclick = () => checkUpdate(true); bindUpd(); };
+BIND.tools = (el) => { const tv = $("#tView", el); if (tv) tv.onclick = openViewer; const u = $("#tUpd", el); if (u) u.onclick = () => checkUpdate(true); bindUpd(); };
 function appVersion() { try { return UPD ? JSON.parse(UPD.info()).version : NET_VERSION(); } catch (e) { return "?"; } }
 function NET_VERSION() { try { return window.NativeUdp ? window.NativeUdp.version() : "Browser"; } catch (e) { return "?"; } }
 

@@ -285,3 +285,35 @@ pre.lic { white-space: pre-wrap; font-size: 12px; color: var(--soft); max-height
 .tyren { margin-right: 4px; }
 .stren { background: none; border: 0; color: inherit; font: inherit; font-weight: 600; font-size: 17px; text-align: left; padding: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
 .stren svg { color: var(--muted); flex: none; }
+
+/* Plan ansehen */
+#viewer { z-index: 52; }
+#viewer .pvf-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#viewer .pvf-head .pill { flex: none; max-width: 56%; }
+.vw-wrap .pvc { border-radius: 10px; }
+.vw-busy { position: absolute; left: 18px; top: 10px; display: flex; align-items: center; gap: 8px; background: var(--toast); color: #f3f4f6; border-radius: 999px; padding: 6px 12px 6px 8px; font-size: 13px; font-weight: 700; pointer-events: none; }
+.vw-busy .spin.sm { width: 18px; height: 18px; border-width: 2.5px; }
+.vw-info { position: absolute; left: 16px; right: 74px; bottom: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--card); border-radius: 14px; padding: 8px 12px; box-shadow: var(--shadow); font-size: 13px; }
+:root.light .vw-info { border: 1px solid var(--line); }
+.vw-len { font-size: 26px; font-weight: 800; line-height: 1; }
+.vw-info .act { min-height: 44px; margin-left: auto; background: var(--card2); }
+.vw-info .act.amber { background: var(--amber); color: var(--amber-ink); }
+.vw-views { position: absolute; left: 16px; top: 10px; display: flex; gap: 6px; }
+.vw-views button { height: 40px; padding: 0 12px; border-radius: 10px; background: var(--card); color: var(--text); font-size: 14px; font-weight: 700; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+:root.light .vw-views button { border: 1px solid var(--line); }
+.vw-foot { padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 8px; max-width: 560px; width: 100%; margin: 0 auto; }
+.vw-tools { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.vw-tools button { min-height: 56px; border-radius: 12px; background: var(--card); color: var(--soft); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 12px; font-weight: 700; }
+:root.light .vw-tools button { border: 2px solid var(--line); }
+.vw-tools button.sel { background: var(--text); color: var(--bg); border-color: var(--text); }
+.vw-tools.off, .vw-colors.off { opacity: .35; pointer-events: none; }
+.vw-row { display: flex; align-items: center; gap: 8px; }
+.vw-row .btn { flex: none; min-height: 48px; padding: 0 12px; display: flex; align-items: center; gap: 5px; }
+.vw-row .btn.sel { background: var(--text); color: var(--bg); }
+.vw-row .btn:disabled { opacity: .35; }
+.vw-colors { display: flex; gap: 6px; flex: 1; min-width: 0; }
+.vw-colors button { width: 36px; height: 36px; flex: none; border-radius: 50%; background: var(--c); border: 3px solid transparent; }
+.vw-colors button.sel { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg) inset; }
+.vw-field { display: flex; align-items: center; gap: 10px; } .vw-field .text { font-size: 24px; font-weight: 800; text-align: center; } .vw-field .unit { font-size: 22px; font-weight: 800; }
+#vwScale { background: var(--card); color: var(--text); border: 2px solid var(--line); height: 38px; }
+#vwScale:not(.on) { background: var(--amber); color: var(--amber-ink); border-color: var(--amber); }

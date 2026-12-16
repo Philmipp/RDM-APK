@@ -226,6 +226,65 @@
     return { fixtures, legend: legend.map((l) => ({ name: l.name, raw: l.raw, count: l.count })), types: Object.values(types) };
   }
 
+  // ---- Plankopf: Papierformat und Maßstab; Gegenprobe über Traversenlängen und Maßketten in der Zeichnung
+  const MM_PT = 25.4 / 72, A_FORMATS = [["A0", 1189, 841], ["A1", 841, 594], ["A2", 594, 420], ["A3", 420, 297], ["A4", 297, 210]];
+  const NICE = [5, 10, 20, 25, 30, 40, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 1000];
+  function planInfo(items, pageW, pageH) {
+    items = items.map((it) => ({ ...it, s: String(it.s).replace(/\s+/g, " ").trim() })).filter((it) => it.s);
+    const L = Math.max(pageW, pageH) * MM_PT, S = Math.min(pageW, pageH) * MM_PT;
+    const real = A_FORMATS.find(([, a, b]) => Math.abs(L / a - 1) < 0.03 && Math.abs(S / b - 1) < 0.03);
+    const all = items.map((i) => i.s).join(" \n ");
+    const mf = /Papierformat:?\s*(?:\n\s*)?(?:DIN\s*)?(A\d)\b/i.exec(all) || /\bDIN\s*(A\d)\b/i.exec(all);
+    const out = { format: mf ? "DIN " + mf[1].toUpperCase() : real ? "DIN " + real[0] : "", paper: `${Math.round(L)} × ${Math.round(S)} mm`, head: null, mm: null, src: null, text: "", note: "" };
+    for (const m of items.filter((i) => /Ma(ß|ss)stab/i.test(i.s))) {
+      const inl = /Ma(?:ß|ss)stab:?\s*1\s*[:\/]\s*(\d+)/i.exec(m.s);
+      if (inl) { out.head = +inl[1]; break; }
+      const c = items.filter((i) => /^1\s*[:\/]\s*\d+$/.test(i.s) && dist(i, m) < m.h * 25).sort((a, b) => dist(a, m) - dist(b, m))[0];
+      if (c) { out.head = +/(\d+)$/.exec(c.s)[1]; break; }
+    }
+    // Traversen: gleich lange Stücke hintereinander – der Abstand ihrer Beschriftungen ist die Stücklänge
+    const RX_T = /^(?:(?:FD|HD|XD|SD)\s?\d{0,2}(?:\s?Up)?|Doppelrohr|Alu|Stahl)?\s*-?\s*(\d+(?:[.,]\d+)?)\s?m$/i;
+    const lab = items.map((it) => { const m = RX_T.exec(it.s); return m ? { ...it, L: +m[1].replace(",", ".") } : null; }).filter((l) => l && l.L >= 0.5 && l.ux != null);
+    const est = [];
+    lab.forEach((a, i) => {
+      let bd = Infinity;
+      lab.forEach((b, j) => {
+        if (i === j || b.s !== a.s || Math.abs(a.ux * b.ux + a.uy * b.uy) < 0.99) return;
+        const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy); if (d < 1) return;
+        const along = Math.abs(dx * a.ux + dy * a.uy) / d;
+        if (along < 0.995 && along > 0.1) return;                      // Versatz längs oder quer zur Schrift
+        if (d < bd) bd = d;
+      });
+      if (bd < Infinity) est.push(a.L * 1000 / bd);
+    });
+    let auto = null, hits = 0;
+    est.forEach((e) => { const g = est.filter((x) => Math.abs(x / e - 1) < 0.03); if (g.length > hits) { hits = g.length; auto = g.reduce((p, c) => p + c, 0) / g.length; } });
+    if (!(hits >= 6 && hits >= est.length * 0.3)) auto = null;
+    // Maßketten: „0m · 1,5m · 2,85m …“ entlang einer Linie
+    if (!auto) {
+      const dm = items.map((it) => { const m = /^(\d+(?:,\d+)?)\s?m$/.exec(it.s); return m ? { ...it, v: +m[1].replace(",", ".") } : null; }).filter(Boolean);
+      const slopes = [];
+      [["x", "y"], ["y", "x"]].forEach(([fix, run]) => {
+        const g = {}; dm.forEach((d) => (g[Math.round(d[fix] / 3)] ||= []).push(d));
+        Object.values(g).forEach((l) => {
+          if (new Set(l.map((d) => d.v)).size < 4) return;
+          const n = l.length, mx = l.reduce((p, d) => p + d[run], 0) / n, mv = l.reduce((p, d) => p + d.v, 0) / n;
+          let sxx = 0, sxv = 0, svv = 0; l.forEach((d) => { sxx += (d[run] - mx) ** 2; sxv += (d[run] - mx) * (d.v - mv); svv += (d.v - mv) ** 2; });
+          if (sxx > 0 && svv > 0 && (sxv * sxv) / (sxx * svv) > 0.9995) slopes.push(Math.abs(sxv / sxx) * 1000);
+        });
+      });
+      let h2 = 0; slopes.forEach((e) => { const g = slopes.filter((x) => Math.abs(x / e - 1) < 0.03); if (g.length > h2) { h2 = g.length; auto = g.reduce((p, c) => p + c, 0) / g.length; } });
+      if (h2 < 2) auto = null;
+    }
+    const nice = (mm) => { const n = mm / MM_PT, k = NICE.find((v) => Math.abs(n / v - 1) < 0.025); return k ? { mm: k * MM_PT, text: "1:" + k } : { mm, text: "ca. 1:" + Math.round(n) }; };
+    if (out.head > 1 && (!auto || Math.abs(auto / (out.head * MM_PT) - 1) <= 0.12)) { out.mm = out.head * MM_PT; out.src = "kopf"; out.text = "1:" + out.head; }
+    else if (auto) {
+      Object.assign(out, nice(auto), { src: "zeichnung" });
+      out.note = out.head ? `Im Plankopf steht 1:${out.head}. Die Maße in der Zeichnung (Traversen, Maßketten) passen aber zu ${out.text} – damit wird gemessen.` : `Maßstab aus den Maßen in der Zeichnung (Traversen, Maßketten) berechnet.`;
+    } else if (out.head === 1) out.note = "Im Plankopf steht 1:1 – das ist nicht der Maßstab der Zeichnung. Zum Messen eine bekannte Strecke eichen.";
+    return out;
+  }
+
   function toCsv(res) {
     const rows = ["FID;Lampe;Adresse;Kanäle;Strom;X;Y"];
     res.fixtures.forEach((f) => rows.push([f.fid ?? "", f.model, `${f.universe}.${f.address}`, f.footprint || "", [f.circuit, f.power].filter(Boolean).join(" "), Math.round(f.x), Math.round(f.y)].join(";")));
@@ -243,15 +302,17 @@
   }
   async function readPdf(buf, base = "lib/") {
     const lib = await loadPdfJs(base);
+    const keep = new Uint8Array(buf);                          // Kopie fürs spätere Ansehen (pdf.js übernimmt den Puffer)
     const doc = await lib.getDocument({ data: buf, isEvalSupported: false, disableFontFace: true }).promise;
     let all = null, bestN = -1;
     for (let p = 1; p <= Math.min(doc.numPages, 20); p++) {
       const page = await doc.getPage(p), vp = page.getViewport({ scale: 1 }), tc = await page.getTextContent();
-      const items = tc.items.map((it) => ({ s: it.str, x: it.transform[4], y: vp.height - it.transform[5], h: Math.hypot(it.transform[2], it.transform[3]) || it.height || 5, w: it.width || 0 }));
+      const items = tc.items.map((it) => { const t = it.transform, n = Math.hypot(t[0], t[1]) || 1;
+        return { s: it.str, x: t[4], y: vp.height - t[5], h: Math.hypot(t[2], t[3]) || it.height || 5, w: it.width || 0, ux: t[0] / n, uy: -t[1] / n }; });
       const res = parse(items);
-      if (res.fixtures.length > bestN) { bestN = res.fixtures.length; all = res; all.page = p; all.pageW = vp.width; all.pageH = vp.height; }
+      if (res.fixtures.length > bestN) { bestN = res.fixtures.length; all = res; all.page = p; all.pageW = vp.width; all.pageH = vp.height; all.info = planInfo(items, vp.width, vp.height); }
     }
-    if (all) all.doc = doc;
+    if (all) { all.doc = doc; all.bytes = keep; }
     return all;
   }
   // Zeichnung des Plans als Bild (Ausschnitt um die Lampen) – liegt später unter den Punkten der Planansicht
@@ -271,6 +332,22 @@
     await page.render({ canvasContext: ctx, viewport: vp, background: "#ffffff" }).promise;
     return { data: cv.toDataURL("image/jpeg", 0.78), x0, y0, w, h };
   }
-  const api = { parse, toCsv, readPdf, renderBg, lib: loadPdfJs };
+  // Plan ansehen: PDF öffnen und einen Ausschnitt in gewünschter Schärfe zeichnen (abbrechbar)
+  async function openPdf(bytes, pageNo, base = "lib/") {
+    const lib = await loadPdfJs(base);
+    const doc = await lib.getDocument({ data: bytes, isEvalSupported: false, disableFontFace: true }).promise;
+    const page = await doc.getPage(Math.min(Math.max(1, pageNo || 1), doc.numPages)), vp = page.getViewport({ scale: 1 });
+    return { doc, page, w: vp.width, h: vp.height };
+  }
+  function renderRegion(page, r, scale) {
+    const vp = page.getViewport({ scale, offsetX: -r.x0 * scale, offsetY: -r.y0 * scale });
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(1, Math.round(r.w * scale)); cv.height = Math.max(1, Math.round(r.h * scale));
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, cv.width, cv.height);
+    const task = page.render({ canvasContext: ctx, viewport: vp, background: "#ffffff" });
+    return { promise: task.promise.then(() => cv), cancel: () => { try { task.cancel(); } catch (e) { /* schon fertig */ } } };
+  }
+  const api = { parse, planInfo, toCsv, readPdf, renderBg, openPdf, renderRegion, lib: loadPdfJs, MM_PT };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.PdfPlan = api;
 })(typeof window !== "undefined" ? window : globalThis);

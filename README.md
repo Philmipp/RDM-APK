@@ -12,6 +12,7 @@ App zum Testen, Adressieren und Prüfen von Licht-Rigs über einen Art-Net-Node 
 - **Testen:** Chaser nach FID, nach Strang (auch Lampen ohne RDM aus dem Plan) oder nach Adressblöcken; automatisch oder von Hand weiterschalten.
 - **Bedienen ohne Hinsehen:** Lautstärke + / − schaltet beim Adressieren, in der Sichtprüfung und im Chaser weiter; Vibration bei Erfolg und Fehler.
 - **Werkzeuge:** Lampen-Details (Temperatur, Stunden, Modus, Adresse, Label), einzelne DMX-Kanäle, **Abbau** (alle Lampen eines Typs auf Adresse 1 und einen Modus zurücksetzen), Verbindungshilfe, Einstellungen, Meldungen.
+- **Plan ansehen:** die Zeichnung groß und scharf (PDF), Format und Maßstab aus dem Plankopf, **Maß nehmen** (mit Lupe; Maßstab lässt sich über eine bekannte Strecke eichen), **Markierungen** mit Stift und Notizen, Ausschnitt als Bild teilen. Bei MVR-Plänen mit Positionen zusätzlich eine **3D-Ansicht**. PDFs ohne DMX-Adressen lassen sich nur zum Ansehen laden.
 - **Mehrere Pläne** bleiben gespeichert (PDF, CSV, MVR inkl. GDTF oder aus Excel eingefügt) – Stände lassen sich zu Hause vorbereiten.
 - Mehrere Nodes gleichzeitig, helles Design für sonnige Hallen, Update direkt in der App.
 - Lampen-Bibliothek: Open Fixture Library (offline, 650+ Profile) plus eigene GDTF-Dateien.
@@ -54,7 +55,7 @@ Die Adresse darf auch als `2.141` bzw. `2/141` (Universum.Adresse) angegeben wer
 
 ```
 web/src/*.js     Engine (Art-Net, RDM, Patch, Prüfen, Live-Suche, Pläne, Chaser, GDTF/MVR) – läuft komplett im WebView
-web/ui/js/*.js   Oberfläche (Start, Prüfen, Adressieren, Testen, Werkzeuge, Protokoll), web/ui/app.css
+web/ui/js/*.js   Oberfläche (Start, Prüfen, Adressieren, Testen, Plan ansehen, Werkzeuge, Protokoll), web/ui/app.css
 web/ui/pdfplan.js  Plan aus PDF lesen (pdf.js), Zeichnung als Hintergrund
 web/demo/        Browser-Demo mit simuliertem EP4 und Bühne
 app/             Android-Hülle (WebView, UDP-Bridge, WLAN-Bindung, Vibration, Lautstärketasten, Teilen, Update)

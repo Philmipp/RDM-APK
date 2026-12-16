@@ -204,6 +204,7 @@ function go(screen, opt = {}) {
 function back() {
   if (sheetOpen()) { closeSheet(); return true; }
   if (planFullOpen()) { planFullClose(); return true; }
+  if (viewerOpen()) { closeViewer(); return true; }
   if (U.screen === "home") return false;
   go(U.stack.pop() || "home", { back: true });
   return true;

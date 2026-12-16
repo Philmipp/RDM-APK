@@ -18,7 +18,7 @@ function norm(f) {
     model: String(f.model || ""), mode: f.mode == null || f.mode === "" ? null : String(f.mode), uid: f.uid || null, notes: String(f.notes || ""),
     id: f.id || st.nextId++, preset: f.preset || {}, check: f.check === "ok" || f.check === "fail" ? f.check : null, check_note: f.check_note || "",
     slots: f.slots || null, power: String(f.power || ""), line: String(f.line || ""), layer: String(f.layer || ""),
-    x: num(f.x), y: num(f.y), z: num(f.z), extra: f.extra || {} };
+    x: num(f.x), y: num(f.y), z: num(f.z), dir: Array.isArray(f.dir) && f.dir.length === 3 ? f.dir.map(Number) : null, extra: f.extra || {} };
 }
 
 // ---------------------------------------------------------------- Event-Bus zur Oberfläche

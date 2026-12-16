@@ -207,6 +207,7 @@ function go(screen, opt = {}) {
 function back() {
   if (sheetOpen()) { closeSheet(); return true; }
   if (planFullOpen()) { planFullClose(); return true; }
+  if (viewerOpen()) { closeViewer(); return true; }
   if (U.screen === "home") return false;
   go(U.stack.pop() || "home", { back: true });
   return true;
@@ -250,7 +251,8 @@ async function planSheet() {
   sheet(`<h2>Plan</h2>
     ${cur ? `<div class="card plancur"><div><b>${esc(cur.name)}</b><span class="muted">${cur.count} Lampen · ist geladen</span></div><button class="mini" id="pRen" aria-label="Umbenennen">${svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>', 20)}</button></div>`
       : `<p class="muted">Kein Plan geladen. Ohne Plan setzt Adressieren Modus und Startadresse direkt, Testen läuft nach Strang oder Adresse.</p>`}
-    <button class="big amber" id="pFile">Plan laden <small>· PDF, CSV oder MVR</small></button>
+    ${cur && canView() ? `<button class="big amber" id="pView">Plan ansehen <small>· messen, markieren${fix3d().length >= 2 ? ", 3D" : ""}</small></button>` : ""}
+    <button class="big ${cur && canView() ? "dark" : "amber"}" id="pFile">Plan laden <small>· PDF, CSV oder MVR</small></button>
     <button class="big dark" id="pPaste">Liste als Text einfügen</button>
     ${window.DEMO_CSV ? '<button class="big dark" id="pDemo">Beispiel: Messestand</button>' : ""}
     ${others.length ? `<h3>Gespeicherte Pläne</h3>${others.map((p) => `<div class="prow"><button class="rowbtn" data-open="${p.id}"><b>${esc(p.name)}</b><small>${p.count} Lampen · ${fmtDate(p.updated)}</small></button>
@@ -259,6 +261,7 @@ async function planSheet() {
     ${cur ? `<div class="two"><button class="btn" id="pCsv">${ICON.share} Als CSV teilen</button><button class="btn" id="pClose">Ohne Plan</button></div>` : ""}
     <p class="muted small">PDF: Lichtplan mit Beschriftung je Lampe (Typ, Universum/Adresse wie 1/121, FID). CSV: Spalten FID; Lampe; Mode; Adresse (z. B. 1.121); Kanäle. Jeder geladene Plan bleibt gespeichert – so lassen sich Stände zu Hause vorbereiten.</p>`, (b) => {
     $("#pFile", b).onclick = () => { closeSheet(); $("#file").click(); };
+    const pv = $("#pView", b); if (pv) pv.onclick = () => { closeSheet(); openViewer(); };
     $("#pPaste", b).onclick = pasteSheet;
     const d = $("#pDemo", b); if (d) d.onclick = async () => { closeSheet(); if (await importCsv(window.DEMO_CSV, "Beispiel Messestand")) { if (window.__demoBg) await window.__demoBg(); planChanged(); } };
     $$("[data-open]", b).forEach((x) => (x.onclick = async () => {
@@ -324,12 +327,28 @@ async function loadPlanFile(file) {
   if (/^PK/.test(text)) return toast("Diese Datei ist kein CSV – bitte als CSV (Trennzeichen ;) speichern", true);
   if (await importCsv(text, file.name)) planChanged();
 }
+// Plan-PDF samt Format/Maßstab zum Plan legen (für „Plan ansehen“)
+async function keepPdf(res) {
+  const inf = res.info || {};
+  await api("/api/simple/plan_scale", { mm: inf.mm || 0, src: inf.src || "", text: inf.text || "", format: inf.format || "", note: inf.note || "" });
+  if (!res.bytes) return;
+  sheet(`<h2>Plan wird gespeichert …</h2>${spinner("Damit du ihn später groß ansehen kannst.")}`);
+  const ok = await storePdf(res.bytes, { page: res.page, w: res.pageW, h: res.pageH });
+  closeSheet();
+  if (!ok) toast("Das Plan-PDF passt nicht in den Speicher – groß ansehen geht bis zum Schließen der App", true);
+}
 async function importPdf(file) {
   sheet(`<h2>PDF wird gelesen …</h2>${spinner(esc(file.name))}`);
   let res;
   try { res = await window.PdfPlan.readPdf(new Uint8Array(await file.arrayBuffer()), "lib/"); }
   catch (e) { closeSheet(); return toast("PDF nicht lesbar: " + (e.message || e), true); }
-  if (!res || !res.fixtures.length) { closeSheet(); return toast((res && res.error) || "Im PDF keine Lampen mit DMX-Adresse (z. B. 1/121) gefunden", true); }
+  if (!res || !res.fixtures.length) {
+    closeSheet();
+    if (!res || !res.bytes) return toast((res && res.error) || "Im PDF keine Lampen mit DMX-Adresse (z. B. 1/121) gefunden", true);
+    if (!(await ask("Keine DMX-Adressen im Plan", "Prüfen und Adressieren gehen mit diesem Plan nicht. Du kannst ihn aber ansehen, Maß nehmen und markieren.", "Nur zum Ansehen laden"))) return;
+    await api("/api/simple/new_empty", { name: file.name.replace(/\.pdf$/i, "") });
+    await keepPdf(res); U.patch = await api("/api/patch"); planChanged(); return openViewer();
+  }
   const fids = res.fixtures.filter((f) => f.fid != null).map((f) => f.fid), noFid = res.fixtures.length - fids.length;
   const cnt = {}; fids.forEach((f) => (cnt[f] = (cnt[f] || 0) + 1));
   const dup = Object.values(cnt).filter((n) => n > 1).length;
@@ -349,6 +368,7 @@ function pdfImportSheet(file, res, off, info) {
     <p class="muted small">Tippe auf einen Typ, den du nicht brauchst (z. B. Hauslicht) – er wird nicht übernommen.</p>
     <div class="card list">${types.map((t) => `<button class="srow tyrow" data-ty="${esc(t.model)}"><span class="sval left"><b>${t.count}×</b> ${esc(t.model)}</span><span class="muted">${t.footprint ? t.footprint + "ch" : "?"}</span><span class="tyx">${ICON.x}</span></button><button class="mini tyren" data-tren="${esc(t.model)}" aria-label="${esc(t.model)} umbenennen">${svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>', 18)}</button>`).join("")}</div>
     <p class="muted small">${fids.length ? `FID ${Math.min(...fids)}–${Math.max(...fids)} · ` : ""}Universen ${[...new Set(res.fixtures.map((f) => f.universe))].sort((a, b) => a - b).join(", ")}${noFid ? ` · ${noFid} ohne FID` : ""}${dup ? ` · ${dup} FIDs doppelt` : ""}. Kanalzahl aus den Adressabständen geschätzt.</p>
+    ${res.info && (res.info.format || res.info.text) ? `<p class="muted small"><b>${esc([res.info.format, res.info.text ? "Maßstab " + res.info.text : ""].filter(Boolean).join(" · "))}</b>${res.info.note ? " – " + esc(res.info.note) : ""}</p>` : ""}
     <label class="check"><input type="checkbox" id="pdfBg" checked><span>Zeichnung als Hintergrund im Plan zeigen</span></label>
     <button class="big amber" id="pdfOk">Als Plan übernehmen</button><button class="big dark" id="pdfNo">Abbrechen</button>`, (b) => {
     draw(b);
@@ -375,6 +395,7 @@ function pdfImportSheet(file, res, off, info) {
         try { const bg = await window.PdfPlan.renderBg(use); if (bg) await api("/api/simple/plan_bg", bg); }
         catch (e) { toast("Zeichnung nicht übernommen: " + (e.message || e), true); }
       }
+      await keepPdf(res);
       closeSheet(); planChanged();
     };
   });
@@ -600,6 +621,457 @@ function planFullClose() {
   litBar(); updateVolKeys();
 }
 
+// ------------------------------------------------------------ Plan ansehen: Zeichnung groß, Maß nehmen, markieren, 3D (MVR)
+const VW = { open: false, cur: null, view: null, v3: null, mode: "2d", tool: "hand", color: "#e5484d", docs: {}, kind: "", last: null };
+const VW_COLORS = ["#e5484d", "#2f7df6", "#1f9d55", "#f59f00"];
+const VICON = {
+  hand: svg('<path d="M8 12V5.5a1.5 1.5 0 013 0V11m0-1V4.5a1.5 1.5 0 013 0V11m0-4.5a1.5 1.5 0 013 0V14a7 7 0 01-7 7h-1a6 6 0 01-5-2.7L3.5 14a1.5 1.5 0 012.6-1.5L8 15"/>', 22, 2),
+  ruler: svg('<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>', 22, 2),
+  pen: svg('<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>', 22, 2),
+  pin: svg('<path d="M12 21s6-5.5 6-10a6 6 0 10-12 0c0 4.500 6 10 6 10z"/><circle cx="12" cy="11" r="2"/>', 22, 2),
+  erase: svg('<path d="M4 16l9-9 6 6-6 6H8z"/><path d="M11 9l6 6M4 20h16"/>', 22, 2),
+  undo: svg('<path d="M8 5L3 10l5 5"/><path d="M3 10h10a6 6 0 010 12h-2"/>', 22, 2.2),
+  cube: svg('<path d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path d="M4 7.500l8 4.500 8-4.500M12 12v9"/>', 22, 2),
+};
+const viewerOpen = () => VW.open;
+const planIsMvr = () => !!(U.patch.plan && (U.patch.plan.yup || Array.isArray(U.patch.plan.trusses)));
+const fix3d = () => (U.patch.fixtures || []).filter((f) => f.x != null && f.y != null && f.z != null);
+const canView = () => !!(U.patch.plan && (U.patch.plan.pdf || U.patch.plan.bg)) || hasPos();
+const fmtLen = (m) => (m >= 100 ? m.toFixed(1) : m.toFixed(2)).replace(".", ",") + " m";
+const u8b64 = (b) => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+
+// Plan-PDF ablegen (in Stücken) und wieder holen
+async function storePdf(bytes, meta) {
+  const pj = await api("/api/simple/projects");
+  if (pj.cur) VW.docs[pj.cur] = { bytes, page_no: meta.page };                 // für diese Sitzung reicht der Arbeitsspeicher
+  if (bytes.length > 30e6) return false;
+  const CH = 600000, n = Math.ceil(bytes.length / CH);
+  for (let i = 0; i < n; i++) {
+    const r = await api("/api/simple/plan_pdf", { i, n, size: bytes.length, ...meta, data: b64u8(bytes.subarray(i * CH, (i + 1) * CH)) });
+    if (!r || r.ok === false) return false;
+  }
+  return true;
+}
+async function loadPdfDoc(cur) {
+  const d = VW.docs[cur] || (VW.docs[cur] = {}), meta = U.patch.plan.pdf;
+  if (d.page) return d;
+  if (!d.bytes && meta) {
+    const parts = [];
+    for (let i = 0; i < meta.n; i++) { const r = await api("/api/simple/plan_pdf", { i }); if (!r.data) return null; parts.push(u8b64(r.data)); }
+    const u = new Uint8Array(parts.reduce((a, p) => a + p.length, 0)); let o = 0; parts.forEach((p) => { u.set(p, o); o += p.length; });
+    d.bytes = u; d.page_no = meta.page;
+  }
+  if (!d.bytes) return null;
+  const r = await window.PdfPlan.openPdf(d.bytes.slice(), d.page_no || 1);
+  Object.assign(d, { page: r.page, w: r.w, h: r.h });
+  return d;
+}
+
+const rrect = (c, x, y, w, h, r) => { c.beginPath(); if (c.roundRect) c.roundRect(x, y, w, h, r); else c.rect(x, y, w, h); };
+
+// ---- 2D-Ansicht
+class DocView {
+  constructor(cv, o) {
+    this.cv = cv; this.o = o; this.v = { s: 0, tx: 0, ty: 0 }; this.ptr = new Map(); this.marks = o.marks || []; this.hist = [];
+    this.base = null; this.sharp = null; this.pre = null; this.task = null; this.cur = null; this.pendA = null; this.loupe = null;
+    cv.style.touchAction = "none";
+    cv.addEventListener("pointerdown", (e) => this.down(e));
+    cv.addEventListener("pointermove", (e) => this.move(e));
+    cv.addEventListener("pointerup", (e) => this.up(e));
+    cv.addEventListener("pointercancel", (e) => { this.ptr.delete(e.pointerId); this.cur = null; this.drag = null; this.loupe = null; if (this.ptr.size < 2) this.pinch = null; this.draw(); });
+    cv.addEventListener("wheel", (e) => { e.preventDefault(); const p = this.pos(e); this.zoomAt(e.deltaY < 0 ? 1.25 : 0.8, p.x, p.y); }, { passive: false });
+    this.ro = new ResizeObserver(() => { if (!cv.isConnected) return this.ro.disconnect(); const first = !this.v.s; this.size(); if (first) this.fit(); this.changed(); });
+    this.ro.observe(cv);
+  }
+  size() { const r = this.cv.getBoundingClientRect(); this.dpr = Math.min(window.devicePixelRatio || 1, 2.5); this.w = r.width; this.h = r.height;
+    const W = Math.round(r.width * this.dpr), H = Math.round(r.height * this.dpr); if (this.cv.width !== W || this.cv.height !== H) { this.cv.width = W; this.cv.height = H; } }
+  fit() { const W = this.o.world, m = 10; if (!this.w) return; this.fitS = Math.min((this.w - 2 * m) / W.w, (this.h - 2 * m) / W.h);
+    this.v.s = this.fitS; this.v.tx = (this.w - W.w * this.v.s) / 2 - W.x * this.v.s; this.v.ty = (this.h - W.h * this.v.s) / 2 - W.y * this.v.s; }
+  pos(e) { const r = this.cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+  toW(x, y) { return [(x - this.v.tx) / this.v.s, (y - this.v.ty) / this.v.s]; }
+  toS(X, Y) { return [X * this.v.s + this.v.tx, Y * this.v.s + this.v.ty]; }
+  zoomAt(f, x, y) { const s2 = Math.min(Math.max(this.v.s * f, this.fitS * 0.5), this.fitS * (this.o.page ? 60 : 80)), k = s2 / this.v.s;
+    this.v.tx = x - (x - this.v.tx) * k; this.v.ty = y - (y - this.v.ty) * k; this.v.s = s2; this.changed(); }
+  zoomBy(f) { this.zoomAt(f, this.w / 2, this.h / 2); }
+  changed() { this.draw(); clearTimeout(this.tSharp); this.tSharp = setTimeout(() => this.sharpen(), 260); }
+  // Ausschnitt in Bildschirmschärfe aus dem PDF nachzeichnen
+  async sharpen() {
+    const page = this.o.page, W = this.o.world; if (!page || !this.w) return;
+    const [ax, ay] = this.toW(0, 0), [bx, by] = this.toW(this.w, this.h);
+    const vis = { x0: Math.max(W.x, ax), y0: Math.max(W.y, ay), x1: Math.min(W.x + W.w, bx), y1: Math.min(W.y + W.h, by) };
+    if (vis.x1 - vis.x0 < 1 || vis.y1 - vis.y0 < 1) return;
+    const mx = (vis.x1 - vis.x0) * 0.2, my = (vis.y1 - vis.y0) * 0.2;
+    const r = { x0: Math.max(W.x, vis.x0 - mx), y0: Math.max(W.y, vis.y0 - my) }; r.w = Math.min(W.x + W.w, vis.x1 + mx) - r.x0; r.h = Math.min(W.y + W.h, vis.y1 + my) - r.y0;
+    const whole = r.w >= W.w - 1 && r.h >= W.h - 1;
+    let k = this.v.s * this.dpr; if (whole) k = Math.max(k, 1800 / Math.max(W.w, W.h));
+    k = Math.min(k, 2800 / r.w, 2800 / r.h, Math.sqrt(5.5e6 / (r.w * r.h)));
+    const good = (L) => L && L.x0 <= vis.x0 + 0.5 && L.y0 <= vis.y0 + 0.5 && L.x0 + L.w >= vis.x1 - 0.5 && L.y0 + L.h >= vis.y1 - 0.5 && L.k >= k * 0.8;
+    if (good(this.base) || good(this.sharp)) return;
+    if (this.task) this.task.cancel();
+    const job = window.PdfPlan.renderRegion(page, r, k); this.task = job; this.busy(true);
+    try {
+      const canvas = await job.promise; if (this.task !== job) return;
+      const L = { canvas, ...r, k }; if (whole && !this.base) { this.base = L; if (this.o.onBase) this.o.onBase(L); } else this.sharp = L;
+      this.draw();
+    } catch (e) { /* abgebrochen: der nächste Ausschnitt läuft schon */ }
+    finally { if (this.task === job) { this.task = null; this.busy(false); } }
+  }
+  busy(on) { const b = $("#vwBusy"); if (b) b.classList.toggle("hidden", !on); }
+  // ---- Markierungen
+  snap() { this.hist.push(JSON.stringify(this.marks)); if (this.hist.length > 40) this.hist.shift(); }
+  commit() { clearTimeout(this.tSave); this.tSave = setTimeout(() => api("/api/simple/marks", { marks: this.marks }), 500); if (this.o.onMarks) this.o.onMarks(); this.draw(); }
+  undo() { if (!this.hist.length) return false; this.marks = JSON.parse(this.hist.pop()); this.pendA = null; this.commit(); return true; }
+  lenOf(m) { const mm = this.o.mm(); return mm ? Math.hypot(m.b[0] - m.a[0], m.b[1] - m.a[1]) * mm / 1000 : null; }
+  hitMark(x, y, R = 18) {
+    const seg = (px, py, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / l)) : 0; return Math.hypot(px - a[0] - t * dx, py - a[1] - t * dy); };
+    let best = -1, bd = R;
+    this.marks.forEach((m, i) => {
+      let d = Infinity;
+      if (m.t === "note") d = Math.hypot(...this.toS(...m.p).map((v, k) => v - (k ? y : x))) - 6;
+      else if (m.t === "dim") d = seg(x, y, this.toS(...m.a), this.toS(...m.b));
+      else for (let k = 0; k + 3 < m.pts.length; k += 2) d = Math.min(d, seg(x, y, this.toS(m.pts[k], m.pts[k + 1]), this.toS(m.pts[k + 2], m.pts[k + 3])));
+      if (d < bd) { bd = d; best = i; }
+    });
+    return best;
+  }
+  hitEnd(x, y) { for (let i = this.marks.length - 1; i >= 0; i--) { const m = this.marks[i]; if (m.t !== "dim") continue;
+    for (const e of ["a", "b"]) { const [sx, sy] = this.toS(...m[e]); if (Math.hypot(sx - x, sy - y) < 24) return { m, e }; } } return null; }
+  hitDot(x, y, R = 22) { let best = null, bd = R; (this.o.dots ? this.o.dots() : []).forEach((f) => { const [sx, sy] = this.toS(f.x, f.y), d = Math.hypot(sx - x, sy - y); if (d < bd) { bd = d; best = f; } }); return best; }
+  // Messpunkt: bei Plänen ohne Zeichnung auf die nächste Lampe einrasten
+  measurePt(x, y) { const f = this.o.page ? null : this.hitDot(x, y, 16); return f ? [f.x, f.y] : this.toW(x, y); }
+  // ---- Finger
+  down(e) {
+    try { this.cv.setPointerCapture(e.pointerId); } catch (x) { /* egal */ } const p = this.pos(e); this.ptr.set(e.pointerId, p);
+    if (this.ptr.size === 2) { const [a, b] = [...this.ptr.values()]; this.cur = null; this.drag = null; this.loupe = null;
+      this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, s: this.v.s, tx: this.v.tx, ty: this.v.ty }; this.wasPinch = true; return; }
+    if (this.ptr.size > 2) return;
+    this.start = { ...p, tx: this.v.tx, ty: this.v.ty }; this.moved = false; this.wasPinch = false;
+    const t = VW.tool;
+    if (t === "pen") { this.snap(); this.cur = { t: "pen", c: VW.color, pts: this.toW(p.x, p.y) }; }
+    else if (t === "dim") { const h = this.hitEnd(p.x, p.y); if (h) { this.snap(); this.drag = h; } }
+    else if (t === "erase") this.eraseAt(p.x, p.y, true);
+  }
+  move(e) {
+    if (!this.ptr.has(e.pointerId)) return; const p = this.pos(e); this.ptr.set(e.pointerId, p);
+    if (this.pinch && this.ptr.size >= 2) { const [a, b] = [...this.ptr.values()], d = Math.hypot(a.x - b.x, a.y - b.y) || 1, cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2, P = this.pinch;
+      const s2 = Math.min(Math.max(P.s * d / P.d, this.fitS * 0.5), this.fitS * (this.o.page ? 60 : 80)), k = s2 / P.s;
+      this.v.s = s2; this.v.tx = cx - (P.cx - P.tx) * k; this.v.ty = cy - (P.cy - P.ty) * k; return this.changed(); }
+    if (this.wasPinch || !this.start) return;
+    const dx = p.x - this.start.x, dy = p.y - this.start.y; if (!this.moved && Math.hypot(dx, dy) > 8) this.moved = true;
+    if (!this.moved) return;
+    const t = VW.tool;
+    if (t === "pen" && this.cur) { const n = this.cur.pts.length, [lx, ly] = this.toS(this.cur.pts[n - 2], this.cur.pts[n - 1]); if (Math.hypot(p.x - lx, p.y - ly) >= 3) { this.cur.pts.push(...this.toW(p.x, p.y)); this.draw(); } }
+    else if (t === "dim") {
+      if (this.drag) this.drag.m[this.drag.e] = this.measurePt(p.x, p.y);
+      else { if (!this.cur) { this.pendA = null; this.cur = { t: "dim", c: VW.color, a: this.measurePt(this.start.x, this.start.y), b: null }; } this.cur.b = this.measurePt(p.x, p.y); }
+      this.loupe = p; this.draw(); if (this.o.onMeasure) this.o.onMeasure(this.drag ? this.drag.m : this.cur);
+    } else if (t === "erase") this.eraseAt(p.x, p.y, false);
+    else { this.v.tx = this.start.tx + dx; this.v.ty = this.start.ty + dy; this.changed(); }
+  }
+  up(e) {
+    if (!this.ptr.has(e.pointerId)) return; const p = this.pos(e); this.ptr.delete(e.pointerId);
+    if (this.ptr.size < 2) this.pinch = null;
+    if (this.ptr.size > 0 || this.wasPinch) { if (!this.ptr.size) { this.cur = null; this.drag = null; this.loupe = null; this.draw(); } return; }
+    const t = VW.tool; this.loupe = null;
+    if (t === "pen") { if (this.cur && this.cur.pts.length >= 4) { this.marks.push(this.cur); this.cur = null; this.commit(); } else { this.cur = null; this.hist.pop(); this.draw(); } return; }
+    if (t === "dim") {
+      if (this.drag) { const m = this.drag.m; this.drag = null; this.commit(); if (this.o.onMeasure) this.o.onMeasure(m); return; }
+      if (this.cur && this.cur.b) { this.snap(); const m = this.cur; this.cur = null; this.marks.push(m); this.commit(); if (this.o.onMeasure) this.o.onMeasure(m); return; }
+      if (!this.moved) {
+        const w = this.measurePt(p.x, p.y);
+        if (this.pendA) { this.snap(); const m = { t: "dim", c: VW.color, a: this.pendA, b: w }; this.pendA = null; this.marks.push(m); this.commit(); if (this.o.onMeasure) this.o.onMeasure(m); }
+        else { this.pendA = w; this.draw(); if (this.o.onMeasure) this.o.onMeasure(null); }
+      }
+      return;
+    }
+    if (t === "erase" || this.moved) return;
+    const hi = this.hitMark(p.x, p.y, 20), hm = hi >= 0 ? this.marks[hi] : null;
+    if (hm && hm.t === "note") return this.o.onNote(hm);
+    if (t === "note") return this.o.onNote(null, this.toW(p.x, p.y));
+    if (hm && hm.t === "dim" && this.o.onMeasure) return this.o.onMeasure(hm, true);
+    const f = this.o.page ? null : this.hitDot(p.x, p.y); if (f && this.o.onDot) this.o.onDot(f);
+  }
+  eraseAt(x, y, first) { const i = this.hitMark(x, y, 16); if (i < 0) return; if (first || !this.erasing) this.snap(); this.erasing = true; this.marks.splice(i, 1); this.commit(); clearTimeout(this.tEr); this.tEr = setTimeout(() => (this.erasing = false), 600); }
+  // ---- Zeichnen
+  draw(target) {
+    const cv = target || this.cv, c = cv.getContext("2d"), d = this.dpr || 1, W = this.o.world, v = this.v; if (!this.w) return;
+    c.setTransform(d, 0, 0, d, 0, 0); c.fillStyle = THEME.planbg || "#0b0d0f"; c.fillRect(0, 0, this.w, this.h);
+    const paper = this.o.page || this.pre;
+    if (paper) { c.fillStyle = "#ffffff"; c.fillRect(W.x * v.s + v.tx, W.y * v.s + v.ty, W.w * v.s, W.h * v.s); }
+    c.imageSmoothingEnabled = true; c.imageSmoothingQuality = "high";
+    const lay = (img, L) => c.drawImage(img, L.x0 * v.s + v.tx, L.y0 * v.s + v.ty, L.w * v.s, L.h * v.s);
+    if (this.pre && !this.base) lay(this.pre.img, this.pre);
+    if (this.base) lay(this.base.canvas, this.base);
+    if (this.sharp) lay(this.sharp.canvas, this.sharp);
+    if (!this.o.page && this.o.dots) this.drawDots(c);
+    this.marks.forEach((m) => this.drawMark(c, m));
+    if (this.cur) this.drawMark(c, this.cur);
+    if (this.pendA) { const [x, y] = this.toS(...this.pendA); c.strokeStyle = VW.color; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 9, 0, 7); c.moveTo(x - 14, y); c.lineTo(x + 14, y); c.moveTo(x, y - 14); c.lineTo(x, y + 14); c.stroke(); }
+    if (this.loupe && !target) this.drawLoupe(c);
+  }
+  drawDots(c) {
+    const dots = this.o.dots(), r = Math.max(4, Math.min(9, (this.o.nn || 0) * this.v.s * 0.32 || 6)), lab = (this.o.nn || 0) * this.v.s > 34;
+    dots.forEach((f) => { const [x, y] = this.toS(f.x, f.y); if (x < -20 || y < -20 || x > this.w + 20 || y > this.h + 20) return;
+      c.fillStyle = statusColor(f.status); c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
+      if (lab && f.fid != null) { c.fillStyle = THEME.text || "#fff"; c.font = "600 11px system-ui, sans-serif"; c.textAlign = "center"; c.textBaseline = "top"; c.fillText(f.fid, x, y + r + 2); } });
+  }
+  pill(c, text, x, y, color, big) {
+    c.font = `700 ${big ? 15 : 13}px system-ui, sans-serif`; const w = c.measureText(text).width + 14, h = big ? 26 : 22;
+    c.fillStyle = "#ffffff"; c.strokeStyle = color; c.lineWidth = 2; rrect(c, x - w / 2, y - h / 2, w, h, 7); c.fill(); c.stroke();
+    c.fillStyle = "#111418"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText(text, x, y + 0.5);
+  }
+  drawMark(c, m) {
+    c.strokeStyle = m.c; c.fillStyle = m.c; c.lineCap = "round"; c.lineJoin = "round";
+    if (m.t === "pen") { c.lineWidth = 3.2; c.beginPath(); for (let k = 0; k + 1 < m.pts.length; k += 2) { const [x, y] = this.toS(m.pts[k], m.pts[k + 1]); k ? c.lineTo(x, y) : c.moveTo(x, y); } c.stroke(); }
+    else if (m.t === "dim" && m.b) {
+      const [x0, y0] = this.toS(...m.a), [x1, y1] = this.toS(...m.b), l = Math.hypot(x1 - x0, y1 - y0) || 1, nx = -(y1 - y0) / l * 9, ny = (x1 - x0) / l * 9;
+      c.lineWidth = 2.4; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.moveTo(x0 - nx, y0 - ny); c.lineTo(x0 + nx, y0 + ny); c.moveTo(x1 - nx, y1 - ny); c.lineTo(x1 + nx, y1 + ny); c.stroke();
+      const len = this.lenOf(m); this.pill(c, len == null ? "? m" : fmtLen(len), (x0 + x1) / 2, (y0 + y1) / 2, m.c, m === this.cur || (this.drag && this.drag.m === m));
+    } else if (m.t === "note") {
+      const [x, y] = this.toS(...m.p); c.beginPath(); c.arc(x, y, 8, 0, 7); c.fill(); c.fillStyle = "#fff"; c.beginPath(); c.arc(x, y, 3, 0, 7); c.fill();
+      const t = m.text.length > 30 ? m.text.slice(0, 29) + "…" : m.text; c.font = "700 13px system-ui, sans-serif"; const w = c.measureText(t).width + 14;
+      c.fillStyle = "#ffffff"; c.strokeStyle = m.c; c.lineWidth = 2; rrect(c, x + 12, y - 12, w, 24, 7); c.fill(); c.stroke();
+      c.fillStyle = "#111418"; c.textAlign = "left"; c.textBaseline = "middle"; c.fillText(t, x + 19, y + 0.5);
+    }
+  }
+  // Lupe beim Messen: zeigt vergrößert, was unter dem Finger liegt
+  drawLoupe(c) {
+    const p = this.loupe, R = 62, Z = 2.4, d = this.dpr, cx = p.x < this.w / 2 ? this.w - R - 12 : R + 12, cy = R + 12;
+    c.save(); c.beginPath(); c.arc(cx, cy, R, 0, 7); c.clip();
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.drawImage(this.cv, (p.x - R / Z) * d, (p.y - R / Z) * d, 2 * R / Z * d, 2 * R / Z * d, (cx - R) * d, (cy - R) * d, 2 * R * d, 2 * R * d);
+    c.setTransform(d, 0, 0, d, 0, 0); c.restore();
+    c.strokeStyle = "#111418"; c.lineWidth = 3; c.beginPath(); c.arc(cx, cy, R, 0, 7); c.stroke();
+    c.strokeStyle = VW.color; c.lineWidth = 1.5; c.beginPath(); c.moveTo(cx - 16, cy); c.lineTo(cx + 16, cy); c.moveTo(cx, cy - 16); c.lineTo(cx, cy + 16); c.stroke();
+  }
+  jpeg() { const o = document.createElement("canvas"); o.width = this.cv.width; o.height = this.cv.height; const l = this.loupe, pa = this.pendA; this.loupe = null; this.pendA = null; this.draw(o); this.loupe = l; this.pendA = pa; return o.toDataURL("image/jpeg", 0.9); }
+}
+
+// ---- 3D-Ansicht (Positionen aus dem MVR): drehen mit einem Finger, zoomen/verschieben mit zwei
+class View3D {
+  constructor(cv, o) {
+    this.cv = cv; this.o = o; this.ptr = new Map();
+    const P = o.fixtures.map((f) => [f.x, f.y, f.z]).concat((o.trusses || []).map((t) => [t.x, t.y, t.z]));
+    const mn = [0, 1, 2].map((i) => Math.min(...P.map((p) => p[i]))), mx = [0, 1, 2].map((i) => Math.max(...P.map((p) => p[i])));
+    this.z0 = Math.min(0, mn[2]); this.mn = mn; this.mx = mx;
+    this.R = Math.max(1000, Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - this.z0) / 2);
+    this.home = [(mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2, (this.z0 + mx[2]) / 2];
+    this.preset("iso");
+    cv.style.touchAction = "none";
+    cv.addEventListener("pointerdown", (e) => { try { cv.setPointerCapture(e.pointerId); } catch (x) { /* egal */ } this.ptr.set(e.pointerId, this.pos(e)); this.moved = false; this.g = this.gest(); });
+    cv.addEventListener("pointermove", (e) => this.move(e));
+    const end = (e) => { if (!this.ptr.has(e.pointerId)) return; const p = this.pos(e), one = this.ptr.size === 1; this.ptr.delete(e.pointerId); this.g = this.gest(); if (one && !this.moved && e.type === "pointerup") this.tap(p); };
+    cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+    cv.addEventListener("wheel", (e) => { e.preventDefault(); this.dist = this.clampD(this.dist * (e.deltaY < 0 ? 0.85 : 1.18)); this.draw(); }, { passive: false });
+    this.ro = new ResizeObserver(() => { if (!cv.isConnected) return this.ro.disconnect(); this.draw(); }); this.ro.observe(cv);
+  }
+  preset(k) { this.t = this.home.slice(); this.dist = this.R * 2.7; const P = { iso: [-0.65, 0.5], top: [0, Math.PI / 2], front: [0, 0.03], side: [-Math.PI / 2, 0.03] }[k]; this.yaw = P[0]; this.pitch = P[1]; this.draw(); }
+  clampD(d) { return Math.min(Math.max(d, this.R * 0.15), this.R * 12); }
+  pos(e) { const r = this.cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+  gest() { const a = [...this.ptr.values()]; if (!a.length) return null; const cx = a.reduce((s, p) => s + p.x, 0) / a.length, cy = a.reduce((s, p) => s + p.y, 0) / a.length;
+    return { n: a.length, cx, cy, d: a.length > 1 ? Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1 : 0, yaw: this.yaw, pitch: this.pitch, dist: this.dist, t: this.t.slice() }; }
+  move(e) {
+    if (!this.ptr.has(e.pointerId) || !this.g) return; this.ptr.set(e.pointerId, this.pos(e));
+    const a = [...this.ptr.values()], g = this.g, cx = a.reduce((s, p) => s + p.x, 0) / a.length, cy = a.reduce((s, p) => s + p.y, 0) / a.length, dx = cx - g.cx, dy = cy - g.cy;
+    if (Math.hypot(dx, dy) > 6) this.moved = true;
+    if (g.n === 1) { if (!this.moved) return; this.yaw = g.yaw - dx * 0.008; this.pitch = Math.min(Math.PI / 2, Math.max(0.02, g.pitch + dy * 0.008)); }
+    else { this.moved = true; const d = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1; this.dist = this.clampD(g.dist * g.d / d);
+      const k = g.dist / this.F, cy2 = Math.cos(this.yaw), sy2 = Math.sin(this.yaw), sp = Math.max(0.25, Math.sin(this.pitch));
+      this.t = [g.t[0] - dx * k * cy2 + dy * k * sy2 / sp, g.t[1] + dx * k * sy2 + dy * k * cy2 / sp, g.t[2]]; }
+    this.draw();
+  }
+  proj(p) {
+    const dx = p[0] - this.t[0], dy = p[1] - this.t[1], dz = p[2] - this.t[2], cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
+    const x1 = dx * cy - dy * sy, y1 = dx * sy + dy * cy, depth = y1 * cp - dz * sp + this.dist;
+    if (depth < this.R * 0.03) return null;
+    return [this.w / 2 + this.F * x1 / depth, this.h / 2 - this.F * (y1 * sp + dz * cp) / depth, depth];
+  }
+  tap(p) { let best = null, bd = 26; (this.hits || []).forEach(([f, x, y]) => { const d = Math.hypot(x - p.x, y - p.y); if (d < bd) { bd = d; best = f; } }); if (best && this.o.onTap) this.o.onTap(best); }
+  draw() {
+    const cv = this.cv, r = cv.getBoundingClientRect(), d = Math.min(window.devicePixelRatio || 1, 2.5); if (!r.width) return;
+    const W = Math.round(r.width * d), H = Math.round(r.height * d); if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    this.w = r.width; this.h = r.height; this.F = Math.min(this.w, this.h) * 1.25;
+    const c = cv.getContext("2d"); c.setTransform(d, 0, 0, d, 0, 0); c.fillStyle = THEME.planbg || "#0b0d0f"; c.fillRect(0, 0, this.w, this.h);
+    const line = (a, b) => { const A = this.proj(a), B = this.proj(b); if (!A || !B) return; c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(B[0], B[1]); c.stroke(); };
+    // Bodenraster
+    const span = Math.max(this.mx[0] - this.mn[0], this.mx[1] - this.mn[1], 2000), step = [500, 1000, 2000, 5000, 10000, 20000, 50000].find((s) => span / s <= 24) || 100000;
+    const gx0 = Math.floor((this.mn[0] - step) / step) * step, gx1 = Math.ceil((this.mx[0] + step) / step) * step, gy0 = Math.floor((this.mn[1] - step) / step) * step, gy1 = Math.ceil((this.mx[1] + step) / step) * step;
+    c.strokeStyle = THEME.line || "#3a4048"; c.lineWidth = 1; c.globalAlpha = 0.7;
+    for (let x = gx0; x <= gx1 + 1; x += step) line([x, gy0, this.z0], [x, gy1, this.z0]);
+    for (let y = gy0; y <= gy1 + 1; y += step) line([gx0, y, this.z0], [gx1, y, this.z0]);
+    c.globalAlpha = 1; this.step = step;
+    const items = [];
+    (this.o.trusses || []).forEach((t) => { const p = this.proj([t.x, t.y, t.z]); if (p) items.push({ p, truss: t }); });
+    this.o.fixtures.forEach((f) => { const p = this.proj([f.x, f.y, f.z]); if (p) items.push({ p, f }); });
+    items.sort((a, b) => b.p[2] - a.p[2]);
+    const few = this.o.fixtures.length <= 70; this.hits = [];
+    items.forEach(({ p, f, truss }) => {
+      if (truss) { const s = Math.max(3, Math.min(9, this.F * 200 / p[2])); c.strokeStyle = THEME.gray || "#888"; c.lineWidth = 1.5; c.strokeRect(p[0] - s, p[1] - s, 2 * s, 2 * s); return; }
+      const rr = Math.max(3.5, Math.min(13, this.F * 170 / p[2])), col = this.o.color(f);
+      c.strokeStyle = col; c.globalAlpha = 0.35; c.lineWidth = 1; line([f.x, f.y, f.z], [f.x, f.y, this.z0]); c.globalAlpha = 1;
+      if (f.dir) { c.lineWidth = 2; line([f.x, f.y, f.z], [f.x + f.dir[0] * 700, f.y + f.dir[1] * 700, f.z + f.dir[2] * 700]); }
+      c.fillStyle = col; c.beginPath(); c.arc(p[0], p[1], rr, 0, 7); c.fill();
+      if (f.fid != null && (few || rr >= 7)) { c.fillStyle = THEME.text || "#fff"; c.font = "600 11px system-ui, sans-serif"; c.textAlign = "center"; c.textBaseline = "bottom"; c.fillText(f.fid, p[0], p[1] - rr - 2); }
+      this.hits.push([f, p[0], p[1]]);
+    });
+    if (this.o.onDraw) this.o.onDraw(this);
+  }
+}
+
+// ---- Fenster
+async function openViewer() {
+  const plan = U.patch.plan || {};
+  if (!canView()) return toast("Dieser Plan hat keine Zeichnung und keine Positionen – PDF oder MVR laden", true);
+  const pj = await api("/api/simple/projects"), cur = pj.cur, el = $("#viewer");
+  VW.open = true; VW.cur = cur; VW.tool = "hand"; VW.mode = "2d"; VW.last = null; VW.view = null; VW.v3 = null;
+  const has3d = fix3d().length >= 2;
+  const tb = (id, icon, label) => `<button data-tool="${id}" aria-label="${label}">${icon}<span>${label}</span></button>`;
+  el.innerHTML = `<div class="pvf-head"><button class="icon" id="vwClose" aria-label="Schließen">${ICON.x}</button><b>${esc(planName())}</b><button class="pill" id="vwScale"></button></div>
+    <div class="pvf-wrap vw-wrap"><canvas class="pvc" id="vwCv"></canvas><canvas class="pvc hidden" id="vw3d"></canvas>
+      <div class="zbtns" id="vwZoom"><button class="zb" data-z="in" aria-label="Vergrößern">${ICON.plus}</button><button class="zb" data-z="out" aria-label="Verkleinern">${ICON.minus}</button><button class="zb" data-z="fit" aria-label="Alles zeigen">${ICON.fit}</button></div>
+      <div class="vw-busy hidden" id="vwBusy"><div class="spin sm"></div><span>wird schärfer …</span></div>
+      <div class="vw-info hidden" id="vwInfo"></div>
+      <div class="vw-views hidden" id="vwViews"><button data-pv="iso">Schräg</button><button data-pv="top">Oben</button><button data-pv="front">Vorne</button><button data-pv="side">Seite</button></div></div>
+    <div class="vw-foot"><div class="vw-tools" id="vwTools">${tb("hand", VICON.hand, "Schieben")}${tb("dim", VICON.ruler, "Messen")}${tb("pen", VICON.pen, "Stift")}${tb("note", VICON.pin, "Notiz")}${tb("erase", VICON.erase, "Löschen")}</div>
+      <div class="vw-row"><div class="vw-colors" id="vwColors">${VW_COLORS.map((c) => `<button data-c="${c}" style="--c:${c}" aria-label="Farbe"></button>`).join("")}</div>
+        <button class="btn" id="vwUndo" aria-label="Zurück">${VICON.undo}</button><button class="btn" id="vwShare" aria-label="Bild teilen">${ICON.share}</button>${has3d ? `<button class="btn" id="vw3dBtn">${VICON.cube}<span>3D</span></button>` : ""}</div></div>`;
+  el.classList.remove("hidden"); document.body.classList.add("noscroll"); litBar(); updateVolKeys();
+  $("#vwClose", el).onclick = closeViewer;
+  // Welt: PDF-Seite (Punkte), alte Zeichnung (Bild) oder Lampen-Positionen
+  await loadPV();
+  const dots = () => (PV.data && PV.data.fixtures) || [];
+  let world, page = null, pre = null;
+  const mr = await api("/api/simple/marks", {});
+  const o = { world: null, page: null, marks: (mr && mr.marks) || [], dots, nn: PV.nn, mm: () => { const s = (U.patch.plan || {}).scale; return s && s.mm > 0 ? s.mm : null; },
+    onMeasure: viewerMeasure, onNote: viewerNote, onDot: (f) => { if (U.check) fixtureSheet(f.id); else toast(`FID ${f.fid ?? "–"} · ${f.model}`); } };
+  if (plan.pdf || (VW.docs[cur] && VW.docs[cur].bytes)) {
+    $("#vwBusy", el).classList.remove("hidden");
+    try { const d = await loadPdfDoc(cur); if (d) { page = d.page; world = { x: 0, y: 0, w: d.w, h: d.h }; } } catch (e) { toast("Plan-PDF nicht lesbar: " + (e.message || e), true); }
+    if (!VW.open || VW.cur !== cur) return;
+  }
+  const doc = VW.docs[cur] || {};
+  if (page && !doc.base && !doc.prev) { const pr = await api("/api/simple/plan_prev", {}); if (pr && pr.data) { const img = new Image(); img.src = pr.data; try { await img.decode(); doc.prev = { img, x0: 0, y0: 0, w: world.w, h: world.h }; doc.prevSaved = true; } catch (e) { /* ohne Vorschau */ } } }
+  if (page) pre = doc.prev || null;
+  else if (plan.bg) { const b = await api("/api/simple/plan_bg", {}); if (b && b.data) { const img = new Image(); img.src = b.data; try { await img.decode(); pre = { img, x0: b.x0, y0: b.y0, w: b.w, h: b.h }; } catch (e) { /* ohne Vorschau */ } } }
+  if (!world && pre) world = { x: pre.x0, y: pre.y0, w: pre.w, h: pre.h };
+  if (!world) { const F = dots(); if (!F.length) { closeViewer(); return toast("Keine Positionen im Plan", true); }
+    const xs = F.map((f) => f.x), ys = F.map((f) => f.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), m = Math.max(x1 - x0, y1 - y0, 1) * 0.08;
+    world = { x: x0 - m, y: y0 - m, w: x1 - x0 + 2 * m || 1, h: y1 - y0 + 2 * m || 1 }; }
+  if (!VW.open || VW.cur !== cur) return;
+  VW.kind = page ? "pdf" : pre ? "bild" : "punkte";
+  o.world = world; o.page = page;
+  // erste ganze Zeichnung merken: in dieser Sitzung sofort wieder da, als kleines Bild auch nach dem Neustart
+  o.onBase = (L) => { doc.base = L; if (doc.prevSaved) return; doc.prevSaved = true;
+    try { const k = Math.min(1, 1500 / Math.max(L.canvas.width, L.canvas.height)), t = document.createElement("canvas"); t.width = Math.round(L.canvas.width * k); t.height = Math.round(L.canvas.height * k);
+      t.getContext("2d").drawImage(L.canvas, 0, 0, t.width, t.height); api("/api/simple/plan_prev", { data: t.toDataURL("image/jpeg", 0.7) }); } catch (e) { /* nur Komfort */ } };
+  const v = (VW.view = new DocView($("#vwCv", el), o)); v.pre = pre; if (page && doc.base) v.base = doc.base;
+  if (!page) $("#vwBusy", el).classList.add("hidden");
+  $$("[data-z]", el).forEach((b) => (b.onclick = () => { const z = b.dataset.z; if (VW.mode === "3d") { const t = VW.v3; if (z === "fit") t.preset("iso"); else { t.dist = t.clampD(t.dist * (z === "in" ? 0.7 : 1.4)); t.draw(); } return; }
+    if (z === "fit") { v.fit(); v.changed(); } else v.zoomBy(z === "in" ? 1.7 : 1 / 1.7); }));
+  $$("[data-tool]", el).forEach((b) => (b.onclick = () => viewerTool(b.dataset.tool)));
+  $$("[data-c]", el).forEach((b) => (b.onclick = () => { VW.color = b.dataset.c; viewerUi(); }));
+  $("#vwUndo", el).onclick = () => { if (!v.undo()) toast("Nichts zum Zurücknehmen"); viewerUi(); };
+  $("#vwShare", el).onclick = () => { const src = VW.mode === "3d" ? $("#vw3d").toDataURL("image/jpeg", 0.9) : v.jpeg();
+    shareFile(`Plan ${planName().replace(/[^\p{L}\p{N} _.-]/gu, "").trim() || "Plan"} ${fmtDate().replace(/\./g, "-")}.jpg`, u8b64(src.split(",")[1]), "image/jpeg", `Plan ${planName()}`); };
+  $("#vwScale", el).onclick = scaleSheet;
+  const b3 = $("#vw3dBtn", el); if (b3) b3.onclick = () => viewer3d(VW.mode !== "3d");
+  $$("[data-pv]", el).forEach((b) => (b.onclick = () => VW.v3 && VW.v3.preset(b.dataset.pv)));
+  viewerUi();
+  if (!page && plan.bg && !plan.pdf) toast("Für scharfes Zoomen das Plan-PDF einmal neu laden");
+}
+function closeViewer() {
+  if (!VW.open) return; const v = VW.view;
+  if (v) { clearTimeout(v.tSave); clearTimeout(v.tSharp); if (v.task) v.task.cancel(); api("/api/simple/marks", { marks: v.marks }); }
+  VW.open = false; VW.view = null; VW.v3 = null;
+  $("#viewer").classList.add("hidden"); $("#viewer").innerHTML = ""; document.body.classList.remove("noscroll"); litBar(); updateVolKeys();
+}
+function scaleLabel() { const p = U.patch.plan || {}, s = p.scale, parts = []; if (s && s.format) parts.push(s.format); parts.push(s && s.mm > 0 ? s.text || "geeicht" : VW.kind === "punkte" && !planIsMvr() ? "Maße unbekannt" : "Maßstab fehlt"); return parts.join(" · "); }
+function viewerUi() {
+  const el = $("#viewer"); if (!VW.open) return;
+  $$("[data-tool]", el).forEach((b) => b.classList.toggle("sel", b.dataset.tool === VW.tool));
+  $$("[data-c]", el).forEach((b) => b.classList.toggle("sel", b.dataset.c === VW.color));
+  const s = $("#vwScale", el); if (s) { s.textContent = scaleLabel(); s.classList.toggle("on", !!VW.view && !!VW.view.o.mm()); }
+  const is3 = VW.mode === "3d";
+  $("#vwCv", el).classList.toggle("hidden", is3); $("#vw3d", el).classList.toggle("hidden", !is3); $("#vwViews", el).classList.toggle("hidden", !is3);
+  $("#vwTools", el).classList.toggle("off", is3); $("#vwColors", el).classList.toggle("off", is3); $("#vwUndo", el).disabled = is3;
+  const b3 = $("#vw3dBtn", el); if (b3) { b3.classList.toggle("sel", is3); b3.lastElementChild.textContent = is3 ? "2D" : "3D"; }
+  if (is3 || VW.tool !== "dim") $("#vwInfo", el).classList.add("hidden"); else viewerMeasure(VW.last);
+  if (VW.view) VW.view.draw();
+}
+function viewerTool(t) {
+  if (VW.mode === "3d") return;
+  VW.tool = t; if (VW.view) { VW.view.pendA = null; VW.view.cur = null; }
+  if (t === "dim" && VW.view && !VW.view.o.mm()) toast("Kein Maßstab bekannt: bekannte Strecke messen (z. B. eine 3-m-Traverse) und „Eichen“ tippen");
+  viewerUi();
+}
+// Anzeige beim Messen: Länge groß, darunter Eichen/Löschen
+function viewerMeasure(m) {
+  const el = $("#vwInfo"), v = VW.view; if (!el || !v) return; if (m !== undefined) VW.last = m;
+  if (VW.tool !== "dim") { if (m) viewerTool("dim"); else return; }
+  el.classList.remove("hidden");
+  const cur = VW.last && v.marks.includes(VW.last) || (VW.last && v.cur === VW.last) ? VW.last : null;
+  if (!cur || !cur.b) { el.innerHTML = `<span class="muted">${v.pendA ? "Jetzt den zweiten Punkt antippen" : "Zwei Punkte antippen – oder von Punkt zu Punkt ziehen"}</span>`; return; }
+  const len = v.lenOf(cur), dx = Math.abs(cur.b[0] - cur.a[0]), dy = Math.abs(cur.b[1] - cur.a[1]), mm = v.o.mm();
+  el.innerHTML = `<b class="vw-len">${len == null ? "? m" : fmtLen(len)}</b>${mm ? `<span class="muted">↔ ${fmtLen(dx * mm / 1000)} · ↕ ${fmtLen(dy * mm / 1000)}</span>` : `<span class="muted">Maßstab fehlt</span>`}
+    <button class="act ${mm ? "" : "amber"}" id="vwCal">Eichen</button>`;
+  $("#vwCal", el).onclick = () => calibrateSheet(cur);
+}
+// Bekannte Strecke: daraus den Maßstab berechnen
+function calibrateSheet(m) {
+  const v = VW.view, d = Math.hypot(m.b[0] - m.a[0], m.b[1] - m.a[1]); if (!(d > 0)) return;
+  const now = v.lenOf(m);
+  sheet(`<h2>Maßstab eichen</h2><p class="muted">Wie lang ist die gemessene Strecke wirklich? Am besten eine lange, bekannte Strecke nehmen – z. B. mehrere Traversenstücke.</p>
+    <div class="vw-field"><input class="text" id="clLen" inputmode="decimal" value="${now ? now.toFixed(2).replace(".", ",") : ""}" placeholder="z. B. 3,00"><span class="unit">m</span></div>
+    <button class="big amber" id="clOk">Übernehmen</button>`, (b) => {
+    const i = $("#clLen", b); i.focus(); i.select();
+    const ok = async () => {
+      const L = parseFloat(i.value.replace(",", ".")); if (!(L > 0)) return toast("Bitte die Länge in Metern eingeben", true);
+      const mm = L * 1000 / d, n = VW.kind === "punkte" ? null : Math.round(mm / window.PdfPlan.MM_PT);
+      await api("/api/simple/plan_scale", { mm, src: "hand", text: n ? `ca. 1:${n} (geeicht)` : "geeicht" });
+      U.patch = await api("/api/patch"); closeSheet(); vib("ok"); toast("Maßstab geeicht – alle Maße rechnen jetzt damit"); viewerUi();
+    };
+    $("#clOk", b).onclick = ok; i.onkeydown = (e) => { if (e.key === "Enter") ok(); };
+  });
+}
+function scaleSheet() {
+  const p = U.patch.plan || {}, s = p.scale || {}, v = VW.view, isPdf = VW.kind !== "punkte";
+  const src = { kopf: "aus dem Plankopf gelesen", zeichnung: "aus den Maßen in der Zeichnung berechnet", hand: "von Hand geeicht", mvr: "Maße stehen im MVR", eingabe: "von Hand eingetragen" }[s.src] || "";
+  const pg = v && v.o.page ? `${Math.round(v.o.world.w * window.PdfPlan.MM_PT)} × ${Math.round(v.o.world.h * window.PdfPlan.MM_PT)} mm` : "";
+  sheet(`<h2>Format und Maßstab</h2>
+    <div class="card list">${s.format || pg ? `<div class="srow"><span class="slabel">Papier</span><span class="sval left">${esc(s.format || "")}${pg ? `<small class="muted"> ${s.format ? "· " : ""}PDF-Seite ${pg}</small>` : ""}</span></div>` : ""}
+      <div class="srow"><span class="slabel">Maßstab</span><span class="sval left">${s.mm > 0 ? esc(s.text || "geeicht") : "nicht bekannt"}${src ? `<small class="muted"> · ${src}</small>` : ""}</span></div></div>
+    ${s.note ? `<p class="muted">${esc(s.note)}</p>` : ""}
+    <p class="muted small">Gemessen wird auf der Zeichnung. Die Genauigkeit hängt davon ab, wie genau die Punkte sitzen – weit hineinzoomen hilft.</p>
+    ${isPdf ? `<button class="big dark" id="scType">Maßstab eintippen <small>· 1 : …</small></button>` : ""}
+    <button class="big dark" id="scCal">Über eine bekannte Strecke eichen</button>`, (b) => {
+    const t = $("#scType", b); if (t) t.onclick = async () => {
+      const n = await askNumber("Maßstab 1 : …", "Gilt für die Zeichnung auf der PDF-Seite.", s.mm > 0 ? Math.round(s.mm / window.PdfPlan.MM_PT) : "", 5000);
+      if (!n) return; await api("/api/simple/plan_scale", { mm: n * window.PdfPlan.MM_PT, src: "eingabe", text: "1:" + n }); U.patch = await api("/api/patch"); viewerUi();
+    };
+    $("#scCal", b).onclick = () => { closeSheet(); viewerTool("dim"); toast("Bekannte Strecke messen, dann „Eichen“ tippen"); };
+  });
+}
+function viewerNote(m, at) {
+  const v = VW.view;
+  sheet(`<h2>${m ? "Notiz ändern" : "Notiz"}</h2><input class="text" id="ntText" maxlength="80" value="${m ? esc(m.text) : ""}" placeholder="z. B. Kabelweg, Strom fehlt, Lampe defekt">
+    <button class="big amber" id="ntOk">Speichern</button>${m ? `<button class="big dark" id="ntDel">Notiz löschen</button>` : ""}`, (b) => {
+    const i = $("#ntText", b); i.focus();
+    const ok = () => { const t = i.value.trim(); if (!t) return toast("Bitte Text eingeben", true); v.snap(); if (m) m.text = t; else v.marks.push({ t: "note", c: VW.color, p: at, text: t }); closeSheet(); v.commit(); };
+    $("#ntOk", b).onclick = ok; i.onkeydown = (e) => { if (e.key === "Enter") ok(); };
+    const d = $("#ntDel", b); if (d) d.onclick = () => { v.snap(); v.marks.splice(v.marks.indexOf(m), 1); closeSheet(); v.commit(); };
+  });
+}
+function viewer3d(on) {
+  VW.mode = on ? "3d" : "2d";
+  if (on && !VW.v3) {
+    const st = {}; ((PV.data && PV.data.fixtures) || []).forEach((f) => (st[f.id] = f.status));
+    VW.v3 = new View3D($("#vw3d"), { fixtures: fix3d(), trusses: ((U.patch.plan || {}).trusses || []).filter((t) => t.x != null), color: (f) => statusColor(st[f.id] || "unknown"),
+      onTap: (f) => { if (U.check) fixtureSheet(f.id); else toast(`FID ${f.fid ?? "–"} · ${f.model} · Höhe ${fmtLen(f.z / 1000)}`); },
+      onDraw: (t) => { const i = $("#vwInfo"); if (i && VW.mode === "3d") { i.classList.remove("hidden"); i.innerHTML = `<span class="muted">Raster ${fmtLen(t.step / 1000)} · Höhe bis ${fmtLen((t.mx[2] - t.z0) / 1000)} · ein Finger dreht, zwei schieben und zoomen</span>`; } } });
+  }
+  viewerUi(); if (on) VW.v3.draw();
+}
+
 // ------------------------------------------------------------ START
 function nodeText() {
   const n = realNodes();
@@ -613,7 +1085,7 @@ function statusRows() {
   return row("stWifi", net.wifi === false ? "bad" : net.ip ? "ok" : "warn", "WLAN", net.ip ? esc(net.ip) : net.wifi === false ? "nicht verbunden" : "…")
     + row("stNode", realNodes().length ? "ok" : "bad", "Node", nodeText())
     + row("stLamps", busy ? "warn" : live.length ? "ok" : "bad", "Lampen", busy ? esc(busy) : `${live.length} per RDM`, `<button class="mini" id="sDisc" aria-label="Lampen neu suchen">${ICON.refresh}</button>`)
-    + row("stPlan", hasPlan() ? "ok" : "off", "Plan", hasPlan() ? `${esc(planName())} · ${U.patch.fixtures.length}` : "kein Plan");
+    + row("stPlan", hasPlan() ? "ok" : "off", "Plan", hasPlan() ? `${esc(planName())} · ${U.patch.fixtures.length}` : canView() ? `${esc(planName())} · nur ansehen` : "kein Plan");
 }
 function foreignWarn() {
   const f = (U.status.foreign || []).filter((x) => x.conflict);
@@ -633,6 +1105,7 @@ SCREENS.home = () => {
     ${tile("check", "green", ICON.check, "Prüfen", hasPlan() ? "Verkabelung &amp; Adressen" : "braucht einen Plan", pc ? `<span class="badge">${pc}</span>` : pc === 0 ? `<span class="badge ok">✓</span>` : "")}
     ${tile("addr", "amber", ICON.hash, "Adressieren", hasPlan() ? (hasPos() ? "Lampe blinkt, im Plan antippen" : "Lampe blinkt, FID tippen") : "Modus &amp; Adresse setzen")}
     ${tile("test", "blue", ICON.bulb, "Testen", "Chaser, Anleuchten")}
+    ${canView() ? `<button class="btn wide" id="sView">${VICON.ruler} Plan ansehen <small class="muted">· messen, markieren${fix3d().length >= 2 ? ", 3D" : ""}</small></button>` : ""}
     <div class="two"><button class="btn" id="sPlanBtn">${ICON.plan} ${hasPlan() ? "Plan" : "Plan laden"}</button><button class="btn" data-go="tools">${ICON.gear} Werkzeuge</button></div>`;
 };
 function bindStatus(el) {
@@ -649,6 +1122,7 @@ function bindStatus(el) {
 BIND.home = (el) => {
   bindStatus(el); bindUpd();
   $("#sPlanBtn", el).onclick = planSheet;
+  const sv = $("#sView", el); if (sv) sv.onclick = openViewer;
 };
 REFRESH.home = (what) => {
   if (what === "status") { const c = $("#sStatus"); if (c) { c.innerHTML = statusRows(); bindStatus(c); } return; }
@@ -1185,6 +1659,7 @@ SCREENS.tools = () => {
   const row = (go, icon, title, sub) => `<button class="trow" data-go="${go}"><span class="tricon">${icon}</span><span class="ttext"><b>${title}</b><small>${sub}</small></span>${ICON.next}</button>`;
   return header("Werkzeuge") + `<div class="card tlist">
       ${row("devices", ICON.lamp, "Lampen", `${liveDevs().length} per RDM · Details, Temperatur, Stunden`)}
+      ${canView() ? `<button class="trow" id="tView"><span class="tricon">${VICON.ruler}</span><span class="ttext"><b>Plan ansehen</b><small>Zeichnung groß, Maß nehmen, markieren${fix3d().length >= 2 ? ", 3D" : ""}</small></span>${ICON.next}</button>` : ""}
       ${row("stock", ICON.list, "Lampenliste", (U.patch.fixtures || []).length ? `Typen, Anzahl und Modus aus dem Plan` : "Erst einen Plan laden")}
       ${row("dmx", ICON.sliders, "DMX-Kanäle", "Einzelne Kanäle setzen und ansehen")}
       ${row("abbau", ICON.box, "Abbau", "Lampen fürs Lager zurücksetzen")}
@@ -1196,7 +1671,7 @@ SCREENS.tools = () => {
     ${UPD ? updCard() : ""}
     ${UPD ? `<button class="btn wide" id="tUpd">${ICON.refresh} Nach Updates suchen</button>` : ""}`;
 };
-BIND.tools = (el) => { const u = $("#tUpd", el); if (u) u.onclick = () => checkUpdate(true); bindUpd(); };
+BIND.tools = (el) => { const tv = $("#tView", el); if (tv) tv.onclick = openViewer; const u = $("#tUpd", el); if (u) u.onclick = () => checkUpdate(true); bindUpd(); };
 function appVersion() { try { return UPD ? JSON.parse(UPD.info()).version : NET_VERSION(); } catch (e) { return "?"; } }
 function NET_VERSION() { try { return window.NativeUdp ? window.NativeUdp.version() : "Browser"; } catch (e) { return "?"; } }
 
@@ -1714,6 +2189,7 @@ function mount() {
   document.body.insertAdjacentHTML("beforeend", `<div id="app"><div class="wrap" id="main"></div></div>
     <div class="litbar hidden" id="litbar"><span id="litText"></span><button id="litOff">Aus</button></div>
     <div class="pvfull hidden" id="pvfull"></div>
+    <div class="pvfull hidden" id="viewer"></div>
     <div class="sheet hidden" id="sheet"><div class="sheetin" id="sheetIn"><button class="icon close" id="sheetClose" aria-label="Schließen">${ICON.x}</button><div id="sheetBody"></div></div></div>
     <div class="toast hidden" id="toast"></div>
     <input type="file" id="file" class="hidden">`);
@@ -1725,6 +2201,6 @@ function mount() {
   render();
 }
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount); else mount();
-window.__ui = { U, go, render, back, PREF, applyTheme, PV, PlanView, protocolPdf, problems, savePref };
+window.__ui = { U, go, render, back, PREF, applyTheme, PV, PlanView, protocolPdf, problems, savePref, VW, openViewer };
 
 })();

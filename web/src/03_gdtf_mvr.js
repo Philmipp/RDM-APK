@@ -167,7 +167,7 @@ async function parseMvr(u8, uoff = -1) {
         if (u0) [...u0.getElementsByTagName("*")].forEach((e) => { if (!e.children.length && e.textContent.trim()) ud[e.getAttribute("name") || e.getAttribute("key") || e.tagName] = e.textContent.trim(); });
         const mode = txt(ch, "GDTFMode"), model = p ? p.model : (spec.split("@")[1] || ch.getAttribute("name") || ""), pm = p ? getMode(p, mode) : null;
         fixtures.push({ fid: fid || null, name: ch.getAttribute("name") || `${model} ${fidTxt}`, model, mode: mode || null,
-          universe: Math.max(0, u + uoff), address: a, footprint: pm ? pm.fp : 1, x: Math.round(m[1][0]), y: Math.round(m[1][1]), z: Math.round(m[1][2]),
+          universe: Math.max(0, u + uoff), address: a, footprint: pm ? pm.fp : 1, x: Math.round(m[1][0]), y: Math.round(m[1][1]), z: Math.round(m[1][2]), dir: m[0][2].map((v) => -Math.round(v * 1000) / 1000),
           layer: group || layer, power: Object.entries(ud).find(([k]) => POWER.test(k))?.[1] || "", line: Object.entries(ud).find(([k]) => LINE.test(k))?.[1] || "",
           notes: classes[txt(ch, "Classing")] || "", extra: { ...ud, ...(fidTxt ? { FixtureID: fidTxt } : {}), ...(addrs.length ? {} : { Patch: "nicht gepatcht" }) }, _profile: p ? p.id : null });
       } else if (tag === "Truss") trusses.push({ name: ch.getAttribute("name") || "", x: Math.round(m[1][0]), y: Math.round(m[1][1]), z: Math.round(m[1][2]) });
