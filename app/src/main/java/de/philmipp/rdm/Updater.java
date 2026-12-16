@@ -126,7 +126,10 @@ public class Updater {
 
     @JavascriptInterface
     public void check() {
-        if (busy) return;
+        if (busy) {
+            js(obj("state", "downloading", "pct", -1));
+            return;
+        }
         new Thread(() -> {
             try {
                 HttpURLConnection c = open("https://api.github.com/repos/" + REPO + "/releases/latest");

@@ -11,9 +11,10 @@ SCREENS.tools = () => {
       ${row("settings", ICON.set, "Einstellungen", "Hell/Dunkel, Vibration, Netz")}
       ${row("log", ICON.list, "Meldungen", "Was die App zuletzt gemacht hat")}
       ${row("lic", ICON.info, "Über die App", `Version ${esc(appVersion())} · Lizenzen`)}</div>
+    ${UPD ? updCard() : ""}
     ${UPD ? `<button class="btn wide" id="tUpd">${ICON.refresh} Nach Updates suchen</button>` : ""}`;
 };
-BIND.tools = (el) => { const u = $("#tUpd", el); if (u) u.onclick = () => checkUpdate(true); };
+BIND.tools = (el) => { const u = $("#tUpd", el); if (u) u.onclick = () => checkUpdate(true); bindUpd(); };
 function appVersion() { try { return UPD ? JSON.parse(UPD.info()).version : NET_VERSION(); } catch (e) { return "?"; } }
 function NET_VERSION() { try { return window.NativeUdp ? window.NativeUdp.version() : "Browser"; } catch (e) { return "?"; } }
 
