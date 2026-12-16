@@ -1609,6 +1609,14 @@ async function simpleAPI(a, b) {
   }
   if (a === "plan_source") { st.patch.plan = { ...(st.patch.plan || {}), source: String(b.source || "").slice(0, 60) }; const e = PROJ.list.find((p) => p.id === PROJ.cur); if (e) { e.name = st.patch.plan.source; projIndex(); } savePatch(); return { ok: true }; }
   if (a === "plan_clear") return projAPI("project_close", b);
+  if (a === "remove_type") {
+    // Typ aus dem Plan löschen (z. B. Hauslicht), Lampen selbst bleiben unverändert
+    const m = b.model || "", before = st.patch.fixtures.length;
+    st.patch.fixtures = st.patch.fixtures.filter((f) => (f.model || "") !== m);
+    const removed = before - st.patch.fixtures.length;
+    if (removed) { savePatch(); log("info", `${removed}× ${m || "ohne Typ"} aus dem Plan entfernt`); }
+    return { ok: true, removed };
+  }
   if (a === "log") return { ok: true, log: st.log.slice(-200) };
   if (a === "settings") return { ok: true, settings: st.settings };
   return projAPI(a, b) || [404, { ok: false, error: "unbekannt" }];

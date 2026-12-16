@@ -273,3 +273,9 @@ pre.lic { white-space: pre-wrap; font-size: 12px; color: var(--soft); max-height
 .card.stock { display: flex; flex-direction: column; gap: 6px; }
 .sthead { display: flex; align-items: baseline; gap: 10px; }
 .stn { font-size: 22px; } .stm { font-weight: 600; font-size: 17px; overflow-wrap: anywhere; }
+
+.tyrow { width: 100%; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; gap: 10px; }
+.tyrow .tyx { color: var(--muted); display: flex; } .tyrow .tyx svg { width: 18px; height: 18px; }
+.tyrow.off .sval, .tyrow.off .muted { text-decoration: line-through; opacity: .45; }
+.tyrow.off .tyx { color: var(--red); }
+.sthead .mini { margin-left: auto; }

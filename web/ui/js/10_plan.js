@@ -84,18 +84,29 @@ async function importPdf(file) {
   const fids = res.fixtures.filter((f) => f.fid != null).map((f) => f.fid), noFid = res.fixtures.length - fids.length;
   const cnt = {}; fids.forEach((f) => (cnt[f] = (cnt[f] || 0) + 1));
   const dup = Object.values(cnt).filter((n) => n > 1).length;
-  sheet(`<h2>${res.fixtures.length} Lampen im PDF</h2>
-    <div class="card list">${res.types.sort((a, b) => b.count - a.count).map((t) => `<div class="srow"><span class="sval left"><b>${t.count}×</b> ${esc(t.model)}</span><span class="muted">${t.footprint ? t.footprint + "ch" : "?"}</span></div>`).join("")}</div>
+  const types = res.types.slice().sort((a, b) => b.count - a.count), off = new Set();
+  const draw = (b) => {
+    const n = res.fixtures.filter((f) => !off.has(f.model)).length;
+    $("#pdfH", b).textContent = off.size ? `${n} von ${res.fixtures.length} Lampen übernehmen` : `${res.fixtures.length} Lampen im PDF`;
+    $$("[data-ty]", b).forEach((r) => r.classList.toggle("off", off.has(r.dataset.ty)));
+    $("#pdfOk", b).disabled = !n;
+  };
+  sheet(`<h2 id="pdfH"></h2>
+    <p class="muted small">Tippe auf einen Typ, den du nicht brauchst (z. B. Hauslicht) – er wird nicht übernommen.</p>
+    <div class="card list">${types.map((t) => `<button class="srow tyrow" data-ty="${esc(t.model)}"><span class="sval left"><b>${t.count}×</b> ${esc(t.model)}</span><span class="muted">${t.footprint ? t.footprint + "ch" : "?"}</span><span class="tyx">${ICON.x}</span></button>`).join("")}</div>
     <p class="muted small">${fids.length ? `FID ${Math.min(...fids)}–${Math.max(...fids)} · ` : ""}Universen ${[...new Set(res.fixtures.map((f) => f.universe))].sort((a, b) => a - b).join(", ")}${noFid ? ` · ${noFid} ohne FID` : ""}${dup ? ` · ${dup} FIDs doppelt` : ""}. Kanalzahl aus den Adressabständen geschätzt.</p>
     <label class="check"><input type="checkbox" id="pdfBg" checked><span>Zeichnung als Hintergrund im Plan zeigen</span></label>
     <button class="big amber" id="pdfOk">Als Plan übernehmen</button><button class="big dark" id="pdfNo">Abbrechen</button>`, (b) => {
+    draw(b);
+    $$("[data-ty]", b).forEach((r) => (r.onclick = () => { const m = r.dataset.ty; off.has(m) ? off.delete(m) : off.add(m); draw(b); }));
     $("#pdfNo", b).onclick = closeSheet;
     $("#pdfOk", b).onclick = async () => {
       const withBg = $("#pdfBg", b).checked;
-      if (!(await importCsv(window.PdfPlan.toCsv(res), file.name.replace(/\.pdf$/i, "")))) return;
+      const use = off.size ? { ...res, fixtures: res.fixtures.filter((f) => !off.has(f.model)), types: res.types.filter((t) => !off.has(t.model)) } : res;
+      if (!(await importCsv(window.PdfPlan.toCsv(use), file.name.replace(/\.pdf$/i, "")))) return;
       if (withBg) {
         sheet(`<h2>Zeichnung wird übernommen …</h2>${spinner("Das dauert bei großen Plänen ein paar Sekunden.")}`);
-        try { const bg = await window.PdfPlan.renderBg(res); if (bg) await api("/api/simple/plan_bg", bg); }
+        try { const bg = await window.PdfPlan.renderBg(use); if (bg) await api("/api/simple/plan_bg", bg); }
         catch (e) { toast("Zeichnung nicht übernommen: " + (e.message || e), true); }
       }
       closeSheet(); planChanged();
