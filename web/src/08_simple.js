@@ -13,6 +13,40 @@ function devForFixture(f) {
   if (f.uid && st.devices[f.uid] && !st.devices[f.uid].missing && st.devices[f.uid].info) return st.devices[f.uid];
   return liveDevs().find((d) => d.universe === f.universe && d.info.start_address === f.address) || null;
 }
+// ---- Kanäle von Hand: Der Benutzer sagt für einen Lampentyp, welcher Kanal was macht (Dimmer, Rot, …).
+// Gilt für alle Pläne (liegt nicht im Plan) und geht vor GDTF und RDM. Schlüssel: RDM-Lampen „Modell|p<Personality>“, Lampen nur aus dem Plan „Modell|<Kanäle>ch“.
+const USLOTS = STORE.get("user_slots") || {};
+const ROLE_OK = ["intensity", "red", "green", "blue", "white", "pan", "tilt", "full"];
+const devKey = (d) => `${d.model || "Unbekannt"}|p${d.info.personality ?? 0}`, planKey = (f) => `${f.model || "Unbekannt"}|${f.footprint || 1}ch`;
+const liveDev = (uid) => (uid && st.devices[uid] && st.devices[uid].info && !st.devices[uid].missing ? st.devices[uid] : null);
+function userRoles(f) {
+  const d = liveDev(f.uid) || (f.id != null ? devForFixture(f) : null), pf = f.id != null ? PROG.get(f.id) : null;
+  const keys = [d && devKey(d), pf && planKey(pf), d ? planKey({ model: d.model, footprint: d.info.footprint }) : planKey(f)].filter(Boolean);
+  for (const k of keys) if (USLOTS[k] && Object.keys(USLOTS[k]).length) return USLOTS[k];
+  return null;
+}
+// Lampentypen mit dem, was die App über ihre Kanäle weiß: von Hand, aus GDTF/Bibliothek, per RDM gelernt oder gar nicht
+async function chTypes() {
+  const out = {}, add = (key, o) => (out[key] ||= { key, ...o, count: 0, uids: [], ids: [] });
+  for (const d of liveDevs()) { const t = add(devKey(d), { model: d.model || "Unbekannt", footprint: d.info.footprint || 1, mode: d.personality_name || "", rdm: true }); t.count++; t.uids.push(d.uid); }
+  st.patch.fixtures.forEach((f) => { const d = devForFixture(f); if (d) { out[devKey(d)].ids.push(f.id); return; } const t = add(planKey(f), { model: f.model || "Unbekannt", footprint: f.footprint || 1, mode: f.mode || "", rdm: false }); t.count++; t.ids.push(f.id); });
+  for (const t of Object.values(out)) {
+    const pf = t.ids.length ? PROG.get(t.ids[0]) : null, [pr] = pf ? PROG.resolve(pf) : [null];
+    let roles = null, source = "none";
+    if (USLOTS[t.key] && Object.keys(USLOTS[t.key]).length) { roles = USLOTS[t.key]; source = "hand"; }
+    else if (pr && pr.source !== "RDM") source = pr.source === "GDTF" ? "gdtf" : "lib";
+    else { const s = t.rdm ? await slotsForDev(st.devices[t.uids[0]]) : pf ? pf.slots || st.patch.model_slots[`${pf.model}|${pf.mode || ""}`] : null;
+      if (s && lightKnown({ slots: s })) { roles = s; source = "rdm"; } else if (!t.rdm && t.footprint <= 4) source = "simple"; }
+    t.roles = roles; t.source = source;
+  }
+  return Object.values(out).sort((a, b) => a.model.localeCompare(b.model, "de", { numeric: true }) || a.footprint - b.footprint);
+}
+function setRoles(b) {
+  const key = String(b.key || ""); if (!key) return [400, { ok: false, error: "Typ fehlt" }];
+  const roles = {}; Object.entries(b.roles || {}).forEach(([r, l]) => { if (!ROLE_OK.includes(r)) return; const o = [...new Set((l || []).map(Number).filter((n) => n >= 1 && n <= 512))]; if (o.length) roles[r] = o; });
+  if (Object.keys(roles).length) USLOTS[key] = roles; else delete USLOTS[key];
+  STORE.set("user_slots", USLOTS); return { ok: true, roles: USLOTS[key] || null };
+}
 function planModeFor(model, ps) {
   const f = st.patch.fixtures.find((x) => sameFamily(x.model, model));
   if (!f) return null;
@@ -86,24 +120,35 @@ async function simpleResetType(b) {
 function colorOf(b) { const c = String(b.color || "#ffffff").replace("#", ""); return [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) || 0); }
 async function prepare(list, color, lvl) {
   for (const f of list) {
-    if (f.id == null) continue;
+    if (f.id == null || f.user) continue;
     const src = PROG.get(f.id), fixed = src ? PROG.fixed(src, color, lvl) : null;
     if (fixed) { f.fixed = fixed; continue; }
     if (!f.slots) { const d = devForFixture(f); if (d) f.slots = await slotsForDev(d); }
     if (!f.slots && !Object.keys(f.preset || {}).length && (f.footprint || 1) <= 4) f.all = true; // einfache Fluter: alle Kanäle voll
   }
 }
+// Eine per RDM gefundene Lampe als Chaser-Eintrag. Steht sie im Plan und hat der Plan ein Profil (GDTF aus dem MVR), gilt das Profil – sonst die RDM-Slots.
+async function devItem(d, color, lvl) {
+  const it = { id: null, uid: d.uid, fid: fidOf(d.uid), name: d.label || d.model, model: d.model, universe: d.universe, address: d.info.start_address, footprint: d.info.footprint, preset: {}, slots: await slotsForDev(d), rdm: true };
+  const same = st.patch.fixtures.filter((x) => !x.uid && x.universe === d.universe && x.address === d.info.start_address), pf = st.patch.fixtures.find((x) => x.uid === d.uid) || (same.length === 1 ? same[0] : null);
+  const fixed = pf && (pf.footprint || 1) === d.info.footprint ? PROG.fixed(pf, color, lvl) : null;
+  if (fixed) { it.id = pf.id; it.fixed = fixed; if (it.fid == null) it.fid = pf.fid; }
+  return it;
+}
 async function simpleWalk(b) {
   const color = colorOf(b), lvl = b.level == null ? 255 : Math.max(1, Math.min(255, Math.round(+b.level) || 255));
   let list = [];
   if (b.source === "line") {
     const pa = +b.universe, l = liveDevs().filter((d) => d.universe === pa && (!b.node_ip || d.node_ip === b.node_ip));
-    for (const d of l) list.push({ id: null, uid: d.uid, fid: fidOf(d.uid), name: d.label || d.model, model: d.model, universe: d.universe, address: d.info.start_address, footprint: d.info.footprint, preset: {}, slots: await slotsForDev(d), rdm: true });
+    for (const d of l) list.push(await devItem(d, color, lvl));
     const taken = new Set(l.map((d) => d.info.start_address)), linked = new Set(l.map((d) => d.uid));
     const extra = walkList({ universe: pa }).filter((f) => !(f.uid && linked.has(f.uid)) && !taken.has(f.address));
     await prepare(extra, color, lvl);
     list = list.concat(extra).sort((a, x) => a.address - x.address);
     if (!list.length) return [400, { ok: false, error: "An diesem Port wurde keine Lampe gefunden" }];
+  } else if (b.uids) {      // bestimmte RDM-Lampen (z. B. alle eines Typs beim Probieren der Kanäle)
+    for (const u of b.uids) { const d = liveDev(u); if (d) list.push(await devItem(d, color, lvl)); }
+    if (!list.length) return [400, { ok: false, error: "Diese Lampen antworten gerade nicht" }];
   } else if (b.source === "block") {
     const pa = +b.universe, size = Math.max(1, Math.min(64, +b.size || 1)), from = Math.max(1, +b.from || 1), to = Math.min(512, +b.to || 512);
     for (let a = from; a + size - 1 <= to && list.length < 512; a += size) list.push({ id: null, fid: null, name: `Adr. ${a}–${a + size - 1}`, universe: pa, address: a, footprint: size, preset: {}, all: true });
@@ -117,9 +162,12 @@ async function simpleWalk(b) {
   }
   // Wie kommt Licht? Bekannte Lampen über DMX. Sind die Kanäle unbekannt (kein Profil, keine brauchbaren RDM-Slots), wäre nur Kanal 1 an –
   // bei den meisten LED-Lampen bleibt das dunkel. Dann: mit RDM über Identify, ohne RDM bis 10 Kanäle alle Kanäle voll. via "identify" nimmt Identify für alle RDM-Lampen.
-  const via = b.via === "identify" ? "identify" : "dmx";
+  // von Hand festgelegte Kanäle gehen vor allem anderen
+  if (b.source !== "block") list.forEach((f) => { const ur = userRoles(f); if (ur) { f.slots = ur; f.user = true; delete f.fixed; delete f.all; } });
+  const via = b.via === "identify" ? "identify" : "dmx", unknown = {};
   list.forEach((f) => {
     const d = f.uid && st.devices[f.uid] && !st.devices[f.uid].missing ? st.devices[f.uid] : f.id != null ? devForFixture(f) : null, known = lightKnown(f);
+    if (!known && b.source !== "block") { const k = d ? devKey(d) : planKey(f); (unknown[k] ||= { key: k, model: (d ? d.model : f.model) || "Unbekannt", footprint: (d ? d.info.footprint : f.footprint) || 1, count: 0 }).count++; }
     if (d && (via === "identify" || !known)) { f.ident = true; f.uid = d.uid; }
     else if (!known) { f.guess = true; if ((f.footprint || 1) <= 10) f.all = true; }
   });
@@ -147,7 +195,7 @@ async function simpleWalk(b) {
   }
   st.output_on = true; st.blackout = false;
   emit("status", statusJson());
-  return { ok: true, count: list.length, movers, ident: list.filter((f) => f.ident).length, guess: list.filter((f) => f.guess).length, status: statusJson() };
+  return { ok: true, count: list.length, movers, ident: list.filter((f) => f.ident).length, guess: list.filter((f) => f.guess).length, unknown: Object.values(unknown), status: statusJson() };
 }
 
 // ---------------------------------------------------------------- Pläne (Projekte) und Zeichnung als Hintergrund
@@ -252,6 +300,8 @@ async function simpleAPI(a, b) {
   if (a === "type_mode") return simpleTypeMode(b);
   if (a === "reset_type") return simpleResetType(b);
   if (a === "walk") return simpleWalk(b);
+  if (a === "ch_types") return { ok: true, types: await chTypes() };
+  if (a === "roles") return setRoles(b);
   if (a === "step") {
     if (!(st.effect instanceof Walk)) return [400, { ok: false, error: "Kein Chaser aktiv" }];
     const w = st.effect; w.index = (w.index + (+b.delta || 1) + w.list.length) % w.list.length; w.last = (performance.now() - w.t0) / 1000;

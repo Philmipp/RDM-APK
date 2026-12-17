@@ -20,6 +20,13 @@ function runText() {
   const f = e.fixture || {}, one = f.ident ? " · Identify" : f.guess ? (f.all ? " · Typ unbekannt: alle Kanäle voll" : " · Typ unbekannt: nur Kanal 1") : "";
   return runStep(e, f) + one;
 }
+// Lampentypen, deren Kanäle die App nicht kennt (aus der letzten Antwort des Chasers): Hinweis mit Knopf zum Festlegen
+function unkCard() {
+  const u = U.test.unknown || []; if (!u.length || !U.status.effect || U.test.by === "block") return "";
+  const nm = (t) => `${esc(t.model)} ${t.footprint}ch`;
+  return `<div class="card unk"><p><b>Kanäle unbekannt:</b> ${u.map((t) => `${nm(t)} (${t.count}×)`).join(", ")}. Deshalb nur ${U.status.effect.ident ? "Identify" : "geraten"} – Farbe geht so nicht.</p>
+    ${u.slice(0, 4).map((t) => `<button class="btn wide" data-unk="${esc(t.key)}">Kanäle für „${nm(t)}“ festlegen</button>`).join("")}</div>`;
+}
 function runStep(e, f) {
   return `<b>${e.index + 1} von ${e.count}</b> · ${f.fid != null ? "FID " + f.fid + " · " : ""}${f.name && f.fid == null && !/^Adr\./.test(f.name) ? esc(f.name) + " · " : ""}Adr. ${uNum(f.universe)}.${f.address}${f.footprint > 1 ? "–" + (f.address + f.footprint - 1) : ""}${U.test.by === "line" && !f.rdm ? " · ohne RDM" : ""}`;
 }
@@ -100,7 +107,7 @@ SCREENS.test = () => {
     <div class="seg plain">${SPEEDS.map(([n, s]) => `<button data-s="${s}" class="${T.speed === s ? "sel" : ""}">${n}</button>`).join("")}</div>`;
   const run_ = `${run && manualRun() ? `<div class="two tall"><button class="big dark" id="tPrev">${ICON.back} vorige</button><button class="big blue" id="tNext">nächste ${ICON.next}</button></div>` : ""}
     <button class="big ${run ? "red" : "blue"}" id="tPlay">${run ? "Stopp" : T.speed === 0 ? "Start (von Hand)" : "Chaser starten"}</button>
-    <div class="card runtext" id="tRun">${runText()}</div>
+    <div class="card runtext" id="tRun">${runText()}</div>${unkCard()}
     <div class="two"><button class="btn" id="tAll">${byPlan ? "Auswahl an" : "Alle an"}</button><button class="btn" id="tOff">Alles aus</button></div>`;
   return header("Testen") + `
     <div class="seg ${planTestable() ? "four" : ""}">${segB("fid", "Nach FID")}${segB("line", "Nach Strang")}${segB("block", "Nach Adresse")}${planTestable() ? segB("plan", "Im Plan") : ""}</div>
@@ -126,6 +133,7 @@ async function testStart(allOn, quiet) {
   const ident = T.by !== "block" && T.via === "identify";
   const r = await api("/api/simple/walk", { ...p, ...(T.by === "block" ? {} : ident ? { via: "identify" } : lightParams()), interval: allOn ? 0 : T.speed, all_on: allOn, keep: !!quiet });
   if (T.by !== "block" && !ident) moveHint(r);
+  if (r && r.ok !== false) { const was = JSON.stringify(T.unknown || []); T.unknown = ident ? [] : r.unknown || []; if (JSON.stringify(T.unknown) !== was && U.screen === "test" && !sheetOpen()) { testParams(); render(); } }
   // Lampen, deren Kanäle die App nicht kennt: einmal sagen, wie sie trotzdem laufen
   if (r && r.ok !== false && !ident && !quiet) { if (r.ident) toast(`${r.ident === r.count ? "Kanäle unbekannt" : r.ident + " Lampen mit unbekannten Kanälen"} – läuft über Identify`); else if (r.guess) toast(`${r.guess} ${r.guess === 1 ? "Lampe" : "Lampen"} mit unbekanntem Typ – ohne RDM nur geraten`, true); }
   if (r.ok === false) { vib("err"); toast(r.error, true); }
@@ -138,6 +146,9 @@ BIND.test = (el) => {
   $$("[data-bs]", el).forEach((b) => (b.onclick = () => { testParams(); T.bSize = +b.dataset.bs; render(); }));
   $$("[data-c]", el).forEach((b) => (b.onclick = () => { light().color = b.dataset.c; savePref(); testLight(); }));
   $$("[data-via]", el).forEach((b) => (b.onclick = () => { testParams(); T.via = b.dataset.via; render(); const e = U.status.effect; if (e && e.kind === "walk") testStart(!!e.all_on, true); }));
+  // Nach dem Festlegen läuft weiter, was vorher lief – jetzt mit den neuen Kanälen
+  $$("[data-unk]", el).forEach((b) => (b.onclick = () => { const e = U.status.effect, was = e && e.kind === "walk" ? !!e.all_on : null;
+    openRoles(b.dataset.unk, () => { if (was != null) testStart(was, true); else { T.unknown = []; render(); } }); }));
   const more = () => lightSheet(testLight, () => !!U.status.effect);
   const m1 = $("#tMore", el); if (m1) m1.onclick = more;
   const m2 = $("#tMore2", el); if (m2) m2.onclick = more;

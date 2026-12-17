@@ -374,3 +374,20 @@ pre.lic { white-space: pre-wrap; font-size: 12px; color: var(--soft); max-height
 .idhead .btn { min-height: 46px; padding: 0 14px; flex: none; }
 .idhead .btn:disabled { opacity: .4; }
 .btn.on { background: var(--amber, #ffc400); color: #111418; }
+.rsets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.rsets .chip { min-height: 46px; padding: 0 14px; font-weight: 800; }
+.rrow { display: flex; align-items: center; gap: 10px; min-height: 58px; }
+.rrow .slabel { flex: none; width: 82px; }
+.rsel { flex: 1; min-height: 46px; padding: 0 12px; border-radius: 12px; border: 2px solid var(--line); background: var(--card2); color: var(--text); font: inherit; font-weight: 800; font-size: 16px; }
+.rprobe { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 12px; }
+.rprobe .btn { min-height: 52px; padding: 0 2px; font-size: 13px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
+.rprobe .btn i { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line); display: block; }
+.rprobe .btn.on { background: var(--text); color: var(--bg); }
+#rReset { margin-top: 8px; }
+.card.unk { border: 2px solid var(--amber); }
+.card.unk p { margin: 0 0 10px; line-height: 1.35; }
+.card.unk .btn + .btn { margin-top: 8px; }
+.linkrow.chrow { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
+.linkrow.chrow span:first-child { flex: 1; }
+.linkrow.chrow b { color: var(--text); }
+.linkrow.chrow.warn { box-shadow: inset 0 0 0 2px var(--amber); }

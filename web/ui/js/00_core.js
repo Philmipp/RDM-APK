@@ -37,7 +37,7 @@ function savePref() { try { localStorage.setItem("rdm.ui", JSON.stringify(PREF))
 const U = {
   screen: "home", stack: [], status: {}, nodes: [], devices: [], patch: { fixtures: [] }, log: [], check: null, checking: false,
   types: null, model: null, pos: {}, num: "", pick: null, entry: "plan", pendingMode: null, nextAddr: {}, located: null,
-  test: { by: null, via: "dmx", port: 0, speed: 0.6, from: "", to: "", bFrom: "1", bTo: "512", bSize: 2 }, lines: [], vis: null, more: false,
+  test: { by: null, via: "dmx", unknown: [], port: 0, speed: 0.6, from: "", to: "", bFrom: "1", bTo: "512", bSize: 2 }, lines: [], vis: null, more: false,
   autoDisc: false, started: Date.now(), dev: null, dmx: { u: 0, ch: 1 }, upd: { state: "none" },
 };
 

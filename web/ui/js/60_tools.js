@@ -66,6 +66,46 @@ BIND.stock = (el) => {
 };
 
 // ------------------------------------------------------------ Lampen (RDM) – Liste nach Typ
+// ------------------------------------------------------------ Kanäle eines Lampentyps von Hand festlegen
+// Für Lampen, die die App nicht kennt (kein GDTF, die Lampe meldet per RDM keine Kanäle): danach gehen Farbe, Pulsieren und Bewegung.
+const ROLES = [["", "– nichts"], ["intensity", "Dimmer"], ["red", "Rot"], ["green", "Grün"], ["blue", "Blau"], ["white", "Weiß"], ["pan", "Pan"], ["tilt", "Tilt"], ["full", "Immer voll"]];
+const ROLE_SETS = [["Dimmer R G B W", ["intensity", "red", "green", "blue", "white"]], ["R G B W", ["red", "green", "blue", "white"]], ["Dimmer R G B", ["intensity", "red", "green", "blue"]], ["R G B", ["red", "green", "blue"]], ["nur Dimmer", ["intensity"]]];
+const CH_SRC = { hand: "von Hand festgelegt", gdtf: "aus dem GDTF im MVR", lib: "aus der Bibliothek", rdm: "von der Lampe gemeldet (RDM)", simple: "einfache Lampe, alle Kanäle", none: "unbekannt" };
+const chLabel = (t) => (t.mode && t.mode.toLowerCase().includes(t.footprint + "ch") ? esc(t.mode) : `${t.footprint}ch${t.mode ? " · " + esc(t.mode) : ""}`);
+function rolesSheet(t, onDone) {
+  const n = Math.min(t.footprint || 1, 64), ch = new Array(n).fill(""), P = { color: null };
+  Object.entries(t.roles || {}).forEach(([r, l]) => l.forEach((o) => { if (o >= 1 && o <= n && ROLES.some((x) => x[0] === r)) ch[o - 1] = r; }));
+  const target = t.rdm ? { uids: t.uids } : { ids: t.ids };
+  const probe = async (color) => { P.color = color; if (!color) return api("/api/simple/stop", {});
+    const r = await api("/api/simple/walk", { ...target, all_on: true, interval: 0, color, title: `Probe ${t.model}` });
+    if (r && r.ok === false) toast(r.error || "Probe geht nicht", true); else if (r && r.ident) toast("Noch kein Kanal für Licht festgelegt – deshalb Identify"); };
+  const save = async () => { const roles = {}; ch.forEach((r, i) => { if (r) (roles[r] ||= []).push(i + 1); });
+    const r = await api("/api/simple/roles", { key: t.key, roles }); if (r && r.ok === false) return toast(r.error || "Speichern ging nicht", true);
+    t.roles = r.roles; t.source = r.roles ? "hand" : "none"; if (P.color) probe(P.color); };
+  sheet(`<h2>Kanäle: ${esc(t.model)}</h2>
+    <p class="muted">${chLabel(t)} · ${t.count} ${t.count === 1 ? "Lampe" : "Lampen"}. Sag der App, welcher Kanal was macht – dann gehen Farbe, Pulsieren und Bewegung. Steht in der Anleitung der Lampe (DMX-Tabelle).</p>
+    ${t.source === "gdtf" || t.source === "lib" ? `<p class="muted small">Die App kennt diesen Typ schon (${CH_SRC[t.source]}). Nur festlegen, wenn dort etwas nicht stimmt.</p>` : ""}
+    <div class="label">Schnell</div><div class="rsets">${ROLE_SETS.filter(([, l]) => l.length <= n).map(([nm], i) => `<button class="chip" data-set="${i}">${nm}</button>`).join("")}</div>
+    <div class="card list rlist">${ch.map((r, i) => `<label class="srow rrow"><span class="slabel">Kanal ${i + 1}</span><select class="rsel" data-ch="${i}">${ROLES.map(([v, nm]) => `<option value="${v}" ${v === r ? "selected" : ""}>${nm}</option>`).join("")}</select></label>`).join("")}</div>
+    ${t.footprint > n ? `<p class="muted small">Gezeigt sind die ersten ${n} Kanäle.</p>` : ""}
+    <p class="muted small">„Immer voll“ für einen Kanal, der für Licht auf 255 stehen muss (z. B. Shutter). Strobe, Makros und Ähnliches bleiben auf „nichts“.</p>
+    <div class="label">Probieren ${t.rdm || t.ids.length ? "" : "(keine Lampe da)"}</div>
+    <div class="rprobe">${[["Weiß", "#ffffff"], ["Rot", "#ff0000"], ["Grün", "#00ff00"], ["Blau", "#0000ff"]].map(([nm, c]) => `<button class="btn" data-pc="${c}"><i style="background:${c}"></i>${nm}</button>`).join("")}<button class="btn" data-pc="">Aus</button></div>
+    <button class="big amber" id="rOk">Fertig</button>
+    <button class="btn wide" id="rReset">Zurücksetzen – App soll es selbst herausfinden</button>`, (b) => {
+    const sync = () => $$("[data-ch]", b).forEach((x) => (x.value = ch[+x.dataset.ch]));
+    $$("[data-ch]", b).forEach((x) => (x.onchange = () => { ch[+x.dataset.ch] = x.value; save(); }));
+    $$("[data-set]", b).forEach((x) => (x.onclick = () => { const l = ROLE_SETS.filter(([, q]) => q.length <= n)[+x.dataset.set][1]; ch.fill(""); l.forEach((r, i) => (ch[i] = r)); sync(); vib("tick"); save(); }));
+    $$("[data-pc]", b).forEach((x) => (x.onclick = () => { $$("[data-pc]", b).forEach((q) => q.classList.toggle("on", q === x && !!x.dataset.pc)); probe(x.dataset.pc || null); }));
+    $("#rOk", b).onclick = closeSheet;
+    $("#rReset", b).onclick = async () => { ch.fill(""); sync(); await save(); toast("Zurückgesetzt"); };
+  }, () => { if (P.color) api("/api/simple/stop", {}); if (onDone) onDone(); });
+}
+async function openRoles(key, onDone) {
+  const r = await api("/api/simple/ch_types", {}), t = ((r && r.types) || []).find((x) => x.key === key);
+  if (!t) return toast("Diesen Lampentyp gibt es gerade nicht", true);
+  rolesSheet(t, onDone);
+}
 SCREENS.devices = () => {
   const all = U.devices.filter((d) => d.info || d.missing), g = {};
   all.forEach((d) => (g[d.model || "Unbekannt"] ||= []).push(d));
@@ -75,7 +115,8 @@ SCREENS.devices = () => {
     const m = F.filter((x) => !x.uid && x.universe === d.universe && x.address === d.info.start_address); return m.length === 1 ? m[0].fid : null; };
   const groups = Object.keys(g).sort((a, b) => g[b].length - g[a].length).map((m) => {
     const l = g[m].sort((a, b) => a.universe - b.universe || (a.info?.start_address || 0) - (b.info?.start_address || 0));
-    return `<h3>${esc(m)} <span class="muted">· ${l.length}</span></h3><div class="card dlist">${l.map((d) => { const fid = fidOf(d);
+    const cht = (U.chTypes || []).filter((t) => t.rdm && t.model === m).map((t) => `<button class="linkrow chrow ${t.source === "none" ? "warn" : ""}" data-chk="${esc(t.key)}"><span>Kanäle ${chLabel(t)}: <b>${CH_SRC[t.source] || t.source}</b></span><span>✎</span></button>`).join("");
+    return `<h3>${esc(m)} <span class="muted">· ${l.length}</span></h3>${cht}<div class="card dlist">${l.map((d) => { const fid = fidOf(d);
       return `<div class="drow ${d.missing ? "gone" : ""}"><button class="dgo" data-dev="${esc(d.uid)}"><span class="dfid ${fid != null ? "" : "nofid"}">${fid != null ? esc(fid) : ICON.lamp}</span>
         <span class="dmain"><b>${d.info ? `${uNum(d.universe)}.${d.info.start_address}` : "?"}</b><small>${d.missing ? "antwortet nicht" : `${d.info?.footprint || "?"}ch${d.personality_name ? " · " + esc(d.personality_name) : ""}${d.label ? " · " + esc(d.label) : ""}`}</small></span>${ICON.next}</button>
         ${d.missing ? "" : `<button class="idbtn ${d.identify ? "on" : ""}" data-id="${esc(d.uid)}" aria-pressed="${d.identify ? "true" : "false"}" aria-label="Identify ${d.identify ? "ausschalten" : "einschalten"}">${ICON.bulb}<span>${d.identify ? "an" : "aus"}</span></button>`}</div>`; }).join("")}</div>`;
@@ -89,8 +130,11 @@ BIND.devices = (el) => {
   $("#dDisc", el).onclick = async () => { await discoverAndWait(); render(); };
   $$("[data-dev]", el).forEach((b) => (b.onclick = () => { U.dev = b.dataset.dev; go("detail"); }));
   $$("[data-id]", el).forEach((b) => (b.onclick = async () => { b.disabled = true; await identToggle(b.dataset.id); render(); }));
+  $$("[data-chk]", el).forEach((b) => (b.onclick = () => openRoles(b.dataset.chk, loadChTypes)));
   const off = $("#dIdOff", el); if (off) off.onclick = async () => { await identAllOff(); render(); };
 };
+async function loadChTypes() { const r = await api("/api/simple/ch_types", {}); U.chTypes = (r && r.types) || []; if (U.screen === "devices" && !sheetOpen()) render(); }
+ENTER.devices = loadChTypes;
 REFRESH.devices = (w) => { if (w !== "status" || U.status.busy) later("devs", render, 300); };
 
 // ------------------------------------------------------------ Lampe im Detail

@@ -126,7 +126,8 @@ function fixtureValues(fx, mode, level, color) {
   if (fx.fixed) { const o = {}; Object.entries(fx.fixed).forEach(([k, v]) => (o[+k] = v)); Object.entries(fx.preset || {}).forEach(([k, v]) => (o[+k] = +v)); return o; }
   const slots = fx.slots || {}, v = {};
   if (Object.keys(slots).length) { const [r, g, b] = color, k = (slots.intensity || []).length ? 1 : level / 255; (slots.intensity || []).forEach((o) => (v[o] = level));
-    [["red", r], ["green", g], ["blue", b], ["white", Math.min(r, g, b)]].forEach(([n, x]) => (slots[n] || []).forEach((o) => (v[o] = Math.round(x * k)))); ["pan", "tilt"].forEach((n) => (slots[n] || []).forEach((o) => (v[o] = 128))); }
+    [["red", r], ["green", g], ["blue", b], ["white", Math.min(r, g, b)]].forEach(([n, x]) => (slots[n] || []).forEach((o) => (v[o] = Math.round(x * k)))); ["pan", "tilt"].forEach((n) => (slots[n] || []).forEach((o) => (v[o] = 128)));
+    (slots.full || []).forEach((o) => (v[o] = 255)); }      // „immer voll“: von Hand festgelegt, z. B. ein Shutter, der nur bei 255 offen ist
   Object.entries(fx.preset || {}).forEach(([o, x]) => (v[+o] = +x)); if (!Object.keys(v).length) v[1] = level; return v;
 }
 // Identify als Licht: Lampen des laufenden Effekts, die über RDM-Identify gezeigt werden (Kanäle unbekannt oder so gewählt).
@@ -141,10 +142,10 @@ async function identSync() {
   catch (e) { console.warn("Identify", e); } finally { identBusy = false; }
 }
 // Weiß die App, welche Kanäle Licht machen? (Profil, einfacher Fluter, feste Werte oder brauchbare RDM-Slots)
-const lightKnown = (f) => !!(f.fixed || f.all || Object.keys(f.preset || {}).length || ["intensity", "red", "green", "blue", "white"].some((r) => ((f.slots || {})[r] || []).length));
+const lightKnown = (f) => !!(f.fixed || f.all || f.user || Object.keys(f.preset || {}).length || ["intensity", "red", "green", "blue", "white"].some((r) => ((f.slots || {})[r] || []).length));
 // Pan/Tilt-Kanäle einer Lampe: aus dem Profil (GDTF/Bibliothek mit Fein-Kanal, also 16 Bit; aus RDM gelernt 8 Bit) oder aus den RDM-Slots der Lampe. null = kann sich nicht bewegen.
 function ptChans(f) {
-  const src = f.id != null ? PROG.get(f.id) : null;
+  const src = f.id != null && !f.user ? PROG.get(f.id) : null;
   if (src) { const [p, m] = PROG.resolve(src);
     if (p && m) { const g = [...groups(m).values()], pick = (a) => g.filter((ch) => ch[0][1].a === a), pan = pick("pan"), tilt = pick("tilt"); return pan.length || tilt.length ? { pan, tilt } : null; } }
   const s = f.slots || {}, mk = (n) => (s[n] || []).map((o) => [[+o, { caps: [] }]]);
