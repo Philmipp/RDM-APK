@@ -326,8 +326,8 @@ pre.lic { white-space: pre-wrap; font-size: 12px; color: var(--soft); max-height
 .vw-info.lit { right: 16px; display: block; padding: 10px; }
 .vw-info.lit .vl-top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .vw-info.lit .vl-top .muted { font-size: 13px; line-height: 1.25; }
-.vw-info.lit .vl-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.vw-info.lit .act { margin: 0; min-height: 48px; padding: 0 4px; font-size: 13px; font-weight: 800; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-radius: 12px; }
+.vw-info.lit .vl-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
+.vw-info.lit .act { margin: 0; min-height: 48px; padding: 0 2px; font-size: 12px; font-weight: 800; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-radius: 12px; }
 .vw-info.lit .act.sel { background: var(--text); color: var(--bg); }
 .vl-sw { display: block; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--line); }
 .colors.five { grid-template-columns: repeat(5, 1fr); }
@@ -349,3 +349,18 @@ pre.lic { white-space: pre-wrap; font-size: 12px; color: var(--soft); max-height
 .tsel .btn:disabled { opacity: .4; }
 .color.more { display: flex; align-items: center; justify-content: center; background: var(--card); color: var(--text); }
 .linkrow { display: block; width: 100%; text-align: left; margin-top: 8px; padding: 12px 14px; border-radius: 12px; background: var(--card); color: var(--soft); font-size: 14px; font-weight: 700; }
+.vw-info.lit .act.mark { box-shadow: inset 0 0 0 2px var(--amber, #ffc400); }
+.linkrow#tMove { display: flex; align-items: center; gap: 10px; }
+.linkrow#tMove span:nth-child(2) { flex: 1; }
+.linkrow.on { color: var(--text); box-shadow: inset 0 0 0 2px var(--amber, #ffc400); }
+.ptpad { position: relative; height: 210px; margin-top: 8px; border-radius: 16px; background: var(--card); border: 2px solid var(--line); touch-action: none; overflow: hidden; }
+.ptpad .ptx, .ptpad .pty { position: absolute; background: var(--line); }
+.ptpad .ptx { left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; }
+.ptpad .pty { top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; }
+.ptpad .ptdot { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%; background: var(--amber, #ffc400); border: 3px solid #111418; pointer-events: none; }
+.ptpad .ptl { position: absolute; font-size: 12px; font-weight: 700; color: var(--soft); pointer-events: none; }
+.ptpad .ptl.l { right: 10px; top: 50%; margin-top: 4px; }
+.ptpad .ptl.t { left: 50%; top: 8px; margin-left: 8px; }
+.seg.plain.four button { font-size: 13px; padding: 0 2px; }
+#mvMid { margin-top: 8px; width: 100%; }
+#mvMid + .label { margin-top: 16px; }

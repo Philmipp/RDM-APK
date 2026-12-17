@@ -83,8 +83,12 @@ function defaults(p, mode) {
     else { const nf = caps.find((x) => x[2] === "NoFunction"); put(out, chans, nf ? nf[0] : 0); } });
   return out;
 }
-function cont(out, chans, x, types) { const caps = (types || []).length ? chans[0][1].caps.filter((c) => types.includes(c[2])) : [];
-  const cap = caps.length ? caps.reduce((a, b) => (b[1] - b[0] > a[1] - a[0] ? b : a)) : null; const lo = cap ? cap[0] : 0, hi = cap ? cap[1] + 0.999 : 255.999;
+// Stufenloser Wert 0…1 in den Bereich der Funktion. GDTF teilt eine Funktion oft in Abschnitte (Pan: „unten – Center – oben“):
+// deshalb vom größten passenden Abschnitt aus alle direkt anschließenden derselben Art dazunehmen – sonst führe Pan nur den halben Weg.
+function cont(out, chans, x, types) { const all = chans[0][1].caps, ok = (c) => (types || []).includes(c[2]), caps = all.filter(ok); let lo = 0, hi = 255.999;
+  if (caps.length) { const best = caps.reduce((a, b) => (b[1] - b[0] > a[1] - a[0] ? b : a)); let i = all.indexOf(best), j = i;
+    while (i > 0 && ok(all[i - 1]) && all[i][0] - all[i - 1][1] <= 1) i--; while (j < all.length - 1 && ok(all[j + 1]) && all[j + 1][0] - all[j][1] <= 1) j++;
+    lo = all[i][0]; hi = all[j][1] + 0.999; }
   put(out, chans, lo + Math.max(0, Math.min(1, x)) * (hi - lo)); }
 const hexRgb = (h) => { h = String(h || "#ffffff").replace("#", ""); return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) || 0); };
 function rgbHsv([r, g, b]) { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; let h = 0;

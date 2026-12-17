@@ -1,5 +1,5 @@
 // ------------------------------------------------------------ Plan ansehen: Zeichnung groß, Maß nehmen, markieren, 3D (MVR)
-const VW = { open: false, cur: null, view: null, v3: null, mode: "2d", tool: "hand", color: "#e5484d", docs: {}, geo: {}, kind: "", last: null, lit: new Set() };
+const VW = { open: false, cur: null, view: null, v3: null, mode: "2d", tool: "hand", color: "#e5484d", docs: {}, geo: {}, kind: "", last: null, lit: new Set(), move: { pan: 0.5, tilt: 0.5, kind: "", size: 0.1, speed: 4 } };      // move: nur für diese Sitzung – nach dem Neustart fährt nichts von selbst los
 const VW_COLORS = ["#e5484d", "#2f7df6", "#1f9d55", "#f59f00"];
 const VICON = {
   hand: svg('<path d="M8 12V5.5a1.5 1.5 0 013 0V11m0-1V4.5a1.5 1.5 0 013 0V11m0-4.5a1.5 1.5 0 013 0V14a7 7 0 01-7 7h-1a6 6 0 01-5-2.7L3.5 14a1.5 1.5 0 012.6-1.5L8 15"/>', 22, 2),
@@ -9,6 +9,7 @@ const VICON = {
   erase: svg('<path d="M4 16l9-9 6 6-6 6H8z"/><path d="M11 9l6 6M4 20h16"/>', 22, 2),
   bulb: svg('<path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.500 10.900c.500.400.900 1 .900 1.600V16h5.200v-.500c0-.600.300-1.200.900-1.600A6 6 0 0012 3z"/>', 22, 2),
   frame: svg('<path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3" /><circle cx="12" cy="12" r="2.200"/>', 20, 2),
+  move: svg('<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>', 20, 2),
   expand: svg('<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>', 22, 2),
   undo: svg('<path d="M8 5L3 10l5 5"/><path d="M3 10h10a6 6 0 010 12h-2"/>', 22, 2.2),
   cube: svg('<path d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path d="M4 7.500l8 4.500 8-4.500M12 12v9"/>', 22, 2),
@@ -596,9 +597,17 @@ const LITC = [["Weiß", "#ffffff"], ["Warmweiß", "#ffb060"], ["Rot", "#ff2a1f"]
 const LITSPEED = [[3, "Langsam"], [1.5, "Mittel"], [0.6, "Schnell"]];
 const light = () => PREF.light || (PREF.light = { color: "#ffffff", color2: "#2f6bff", level: 100, pulse: "", speed: 1.5, hard: false });
 const litColor = () => light().color;
-const lightParams = () => { const L = light(); return { color: L.color, level: Math.round(255 * (L.level || 100) / 100), pulse: L.pulse || "", color2: L.color2, period: L.speed || 1.5, hard: !!L.hard }; };
+const MOVES = [["", "Aus"], ["pan", "Schwenken"], ["tilt", "Neigen"], ["circle", "Kreis"]], MSIZE = [[0.04, "Klein"], [0.1, "Mittel"], [0.2, "Groß"]], MSPEED = [[8, "Langsam"], [4, "Mittel"], [2, "Schnell"]];
+const moveOn = () => { const M = VW.move; return !!M.kind || M.pan !== 0.5 || M.tilt !== 0.5; };
+const pct = (x) => Math.round(x * 100);
+function moveText() { const M = VW.move, nm = (l, v) => (l.find(([k]) => k === v) || ["", ""])[1], pos = M.pan !== 0.5 || M.tilt !== 0.5 ? `Pan ${pct(M.pan)} % · Tilt ${pct(M.tilt)} %` : "";
+  return M.kind ? [nm(MOVES, M.kind), nm(MSIZE, M.size).toLowerCase(), nm(MSPEED, M.speed).toLowerCase(), pos].filter(Boolean).join(" · ") : pos || "aus"; }
+const lightParams = () => { const L = light(), M = VW.move; return { color: L.color, level: Math.round(255 * (L.level || 100) / 100), pulse: L.pulse || "", color2: L.color2, period: L.speed || 1.5, hard: !!L.hard,
+  ...(moveOn() ? { pan: M.pan, tilt: M.tilt, move: M.kind, move_size: M.size, move_period: M.speed } : {}) }; };
+// Bewegung verlangt, aber keine der Lampen hat Pan/Tilt → einmal sagen, nicht bei jedem Verstellen
+function moveHint(r) { if (!moveOn() || !r || r.ok === false) return; if (r.movers) { VW.noMove = false; return; } if (!VW.noMove) { VW.noMove = true; toast("Keine dieser Lampen hat Pan und Tilt, die die App kennt", true); } }
 function litText() { const n = VW.lit.size, e = U.status.effect, on = !!(e && e.kind === "walk" && e.all_on), L = light();
-  return `${n === 1 ? "Lampe" : "Lampen"} ${on || !n ? "an" : e ? "gewählt · Chaser läuft" : "gewählt · aus"} · ${VW.rect ? "Rahmen ziehen, zwei Finger schieben" : "antippen schaltet"}${L.pulse ? " · pulsiert" : ""}${sacnOn() ? " · sACN" : ""}`; }
+  return `${n === 1 ? "Lampe" : "Lampen"} ${on || !n ? "an" : e ? "gewählt · Chaser läuft" : "gewählt · aus"} · ${VW.rect ? "Rahmen ziehen, zwei Finger schieben" : "antippen schaltet"}${L.pulse ? " · pulsiert" : ""}${VW.move.kind ? " · bewegt" : ""}${sacnOn() ? " · sACN" : ""}`; }
 const litGlow = () => { const c = light().color; return `rgba(${parseInt(c.slice(1, 3), 16)},${parseInt(c.slice(3, 5), 16)},${parseInt(c.slice(5, 7), 16)},.3)`; };
 function hueHex(h) { const f = (n) => { const k = (n + h / 60) % 6; return Math.round(255 * (1 - Math.max(0, Math.min(k, 4 - k, 1)))).toString(16).padStart(2, "0"); }; return "#" + f(5) + f(3) + f(1); }
 function hexHue(hex) { const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16), mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; if (!d) return 0;
@@ -611,6 +620,7 @@ function viewerLitSend() {
     const ids = [...VW.lit];
     if (!ids.length) return api("/api/simple/stop", {});
     const r = await api("/api/simple/walk", { ids, all_on: true, interval: 0, title: "Im Plan angeschaltet", ...lightParams() });
+    moveHint(r);
     if (r && r.ok === false) toast(r.error || "Lampen lassen sich nicht anschalten", true);
     else if (r && r.count < ids.length) toast(`${ids.length - r.count} gewählte Lampen haben keine Adresse im Plan`, true);
   }, 80);
@@ -622,9 +632,11 @@ function viewerLitInfo() {
   el.innerHTML = `<div class="vl-top"><b class="vw-len" id="vlN">${n}</b><span class="muted" id="vlTxt">${litText()}</span></div>
     <div class="vl-row"><button class="act ${VW.rect ? "sel" : ""}" id="vlRect" aria-pressed="${VW.rect ? "true" : "false"}">${VICON.frame}<span>Rahmen</span></button>
     <button class="act" id="vlCol"><i class="vl-sw" style="background:${sw}"></i><span>Farbe</span></button>
+    <button class="act ${moveOn() ? "mark" : ""}" id="vlMove">${VICON.move}<span>Bewegen</span></button>
     <button class="act" id="vlAll">Alle an</button><button class="act ${n ? "amber" : ""}" id="vlOff">Alle aus</button></div>`;
   $("#vlRect", el).onclick = () => { VW.rect = !VW.rect; viewerUi(); };
   $("#vlCol", el).onclick = () => lightSheet(() => { viewerLitSend(); viewerUi(); }, () => VW.lit.size > 0);
+  $("#vlMove", el).onclick = () => moveSheet(() => { viewerLitSend(); viewerUi(); }, () => VW.lit.size > 0);
   $("#vlAll", el).onclick = () => { VW.lit = new Set(all.map((f) => f.id)); viewerLitSend(); viewerUi(); };
   $("#vlOff", el).onclick = () => { VW.lit = new Set(); viewerLitSend(); viewerUi(); };
 }
@@ -652,6 +664,33 @@ function lightSheet(onChange, active) {
     $$("[data-sp]", b).forEach((x) => (x.onclick = () => { L.speed = +x.dataset.sp; done(true); }));
     $$("[data-hd]", b).forEach((x) => (x.onclick = () => { L.hard = x.dataset.hd === "1"; done(true); }));
     $("#lsOk", b).onclick = closeSheet;
+  });
+  paint();
+}
+// Bewegung für Lampen mit Pan/Tilt: Position mit dem Finger im Feld setzen, dazu Schwenken, Neigen oder Kreis – wirkt sofort
+function moveSheet(onChange, active) {
+  const M = VW.move, seg = (key, opts, cur) => `<div class="seg plain">${opts.map(([v, t]) => `<button data-${key}="${v}" class="${String(cur) === String(v) ? "sel" : ""}">${t}</button>`).join("")}</div>`;
+  const paint = () => sheet(`<h2>Bewegung</h2>
+    <div class="label">Position <b id="mvPos">Pan ${pct(M.pan)} % · Tilt ${pct(M.tilt)} %</b></div>
+    <div class="ptpad" id="mvPad" role="slider" aria-label="Pan und Tilt"><i class="ptx"></i><i class="pty"></i><i class="ptdot" id="mvDot" style="left:${M.pan * 100}%;top:${(1 - M.tilt) * 100}%"></i><span class="ptl l">Pan</span><span class="ptl t">Tilt</span></div>
+    <button class="btn" id="mvMid">Zurück zur Mitte</button>
+    <div class="label">Bewegung</div><div class="seg plain four">${MOVES.map(([v, t]) => `<button data-mk="${v}" class="${M.kind === v ? "sel" : ""}">${t}</button>`).join("")}</div>
+    ${M.kind ? `<div class="label">Größe</div>${seg("ms", MSIZE, M.size)}<div class="label">Tempo</div>${seg("mp", MSPEED, M.speed)}` : ""}
+    <p class="muted small">Nur für Lampen mit Pan und Tilt (Moving Heads), deren Typ die App kennt. ${active() ? "Wirkt sofort – die Köpfe fahren wirklich." : "Gilt, sobald Lampen an sind – die Köpfe fahren dann wirklich."} Vorher schauen, ob Platz ist.</p>
+    <button class="big amber" id="mvOk">Fertig</button>`, (b) => {
+    const done = () => { onChange(); const y = $("#sheetIn").scrollTop; paint(); $("#sheetIn").scrollTop = y; };
+    const pad = $("#mvPad", b), dot = $("#mvDot", b), lab = $("#mvPos", b);
+    const set = (e) => { const r = pad.getBoundingClientRect(); M.pan = Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100) / 100; M.tilt = Math.round(Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height)) * 100) / 100;
+      dot.style.left = M.pan * 100 + "%"; dot.style.top = (1 - M.tilt) * 100 + "%"; lab.textContent = `Pan ${pct(M.pan)} % · Tilt ${pct(M.tilt)} %`; onChange(); };
+    let down = false;
+    pad.addEventListener("pointerdown", (e) => { down = true; try { pad.setPointerCapture(e.pointerId); } catch (x) { /* nur Komfort */ } set(e); e.preventDefault(); });
+    pad.addEventListener("pointermove", (e) => { if (down) set(e); });
+    ["pointerup", "pointercancel"].forEach((n) => pad.addEventListener(n, () => (down = false)));
+    $("#mvMid", b).onclick = () => { M.pan = 0.5; M.tilt = 0.5; done(); };
+    $$("[data-mk]", b).forEach((x) => (x.onclick = () => { M.kind = x.dataset.mk; done(); }));
+    $$("[data-ms]", b).forEach((x) => (x.onclick = () => { M.size = +x.dataset.ms; done(); }));
+    $$("[data-mp]", b).forEach((x) => (x.onclick = () => { M.speed = +x.dataset.mp; done(); }));
+    $("#mvOk", b).onclick = closeSheet;
   });
   paint();
 }

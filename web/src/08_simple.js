@@ -123,12 +123,22 @@ async function simpleWalk(b) {
     list.forEach((f, i) => (f.alt = fixtureValues(twin[i], "preset", l2, c2)));
     pulse = { kind: b.pulse, period: Math.max(0.2, Math.min(20, +b.period || 1.5)), hard: !!b.hard };
   }
+  // Bewegung: feste Position und/oder Schwenken, Neigen, Kreis – nur für Lampen mit Pan/Tilt
+  let move = null, movers = 0;
+  if (b.pan != null || b.tilt != null || b.move) {
+    const part = (x, d) => (x != null && Number.isFinite(+x) ? Math.max(0, Math.min(1, +x)) : d);
+    list.forEach((f) => { f.pt = ptChans(f); if (f.pt) movers++; });
+    if (movers) move = { pan: part(b.pan, 0.5), tilt: part(b.tilt, 0.5), kind: ["pan", "tilt", "circle"].includes(b.move) ? b.move : "", size: Math.max(0.01, Math.min(0.25, +b.move_size || 0.1)), period: Math.max(1, Math.min(60, +b.move_period || 4)) };
+  }
   const prev = st.effect;
-  st.effect = new Walk(list, { interval: +b.interval || 0, all_on: !!b.all_on, color, level: lvl, title: b.title || "", style: "single", pulse });
-  if (pulse && prev instanceof Walk && prev.pulse && prev.all_on && b.all_on) st.effect.t0 = prev.t0;      // Takt beim Dazuwählen nicht neu starten
+  const w = (st.effect = new Walk(list, { interval: +b.interval || 0, all_on: !!b.all_on, color, level: lvl, title: b.title || "", style: "single", pulse, move }));
+  if (prev instanceof Walk) {
+    if ((pulse || move) && (prev.pulse || prev.move) && prev.all_on && b.all_on) w.t0 = prev.t0;      // Takt beim Dazuwählen oder Verstellen nicht neu starten
+    else if (b.keep && !prev.all_on && !b.all_on && prev.list.length === list.length) { w.t0 = prev.t0; w.last = prev.last; w.index = prev.index; }      // Chaser läuft an seiner Stelle weiter
+  }
   st.output_on = true; st.blackout = false;
   emit("status", statusJson());
-  return { ok: true, count: list.length, status: statusJson() };
+  return { ok: true, count: list.length, movers, status: statusJson() };
 }
 
 // ---------------------------------------------------------------- Pläne (Projekte) und Zeichnung als Hintergrund

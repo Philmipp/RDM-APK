@@ -56,7 +56,8 @@ function lightRow() {
   const extra = [L.level < 100 ? `Helligkeit ${L.level} %` : "", L.pulse === "dim" ? `pulsiert hell/dunkel · ${sp}` : L.pulse === "color" ? `pulsiert zwischen 2 Farben · ${sp}` : ""].filter(Boolean).join(" · ");
   return `<div class="label">Farbe</div>
     <div class="colors">${quick.map(([n, c]) => `<button class="color ${L.color.toLowerCase() === c ? "sel" : ""}" data-c="${c}" style="background:${c}" aria-label="${n}"></button>`).join("")}<button class="color more ${own ? "sel" : ""}" id="tMore" ${own ? `style="background:${L.color}"` : ""} aria-label="Mehr: eigene Farbe, Helligkeit, Pulsieren">${ICON.sliders}</button></div>
-    ${extra ? `<button class="linkrow" id="tMore2">${extra} ✎</button>` : ""}`;
+    ${extra ? `<button class="linkrow" id="tMore2">${extra} ✎</button>` : ""}
+    <button class="linkrow ${moveOn() ? "on" : ""}" id="tMove">${VICON.move}<span>Bewegung: ${moveText()}</span><span>✎</span></button>`;
 }
 function testLight() {
   if (U.screen === "test") { testParams(); render(); }
@@ -113,7 +114,8 @@ function testParams() {
 async function testStart(allOn, quiet) {
   const p = testParams(), T = U.test;
   if (!p) { if (quiet) return; vib("err"); return toast(T.by === "plan" ? "Erst im Plan Lampen antippen oder einen Rahmen ziehen" : T.by === "fid" ? "Ohne Plan: „Nach Strang“ oder „Nach Adresse“ nehmen" : "Kein Port – ist der Node verbunden?", true); }
-  const r = await api("/api/simple/walk", { ...p, ...(T.by === "block" ? {} : lightParams()), interval: allOn ? 0 : T.speed, all_on: allOn });
+  const r = await api("/api/simple/walk", { ...p, ...(T.by === "block" ? {} : lightParams()), interval: allOn ? 0 : T.speed, all_on: allOn, keep: !!quiet });
+  if (T.by !== "block") moveHint(r);
   if (r.ok === false) { vib("err"); toast(r.error, true); }
 }
 async function testStep(d) { if (!manualRun()) return; await api("/api/simple/step", { delta: d }); }
@@ -126,6 +128,7 @@ BIND.test = (el) => {
   const more = () => lightSheet(testLight, () => !!U.status.effect);
   const m1 = $("#tMore", el); if (m1) m1.onclick = more;
   const m2 = $("#tMore2", el); if (m2) m2.onclick = more;
+  const m3 = $("#tMove", el); if (m3) m3.onclick = () => moveSheet(testLight, () => !!U.status.effect);
   const slot = $("#tPlan", el);
   if (slot) {
     mountTestPlan(slot);

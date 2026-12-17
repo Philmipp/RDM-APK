@@ -273,8 +273,12 @@ function defaults(p, mode) {
     else { const nf = caps.find((x) => x[2] === "NoFunction"); put(out, chans, nf ? nf[0] : 0); } });
   return out;
 }
-function cont(out, chans, x, types) { const caps = (types || []).length ? chans[0][1].caps.filter((c) => types.includes(c[2])) : [];
-  const cap = caps.length ? caps.reduce((a, b) => (b[1] - b[0] > a[1] - a[0] ? b : a)) : null; const lo = cap ? cap[0] : 0, hi = cap ? cap[1] + 0.999 : 255.999;
+// Stufenloser Wert 0…1 in den Bereich der Funktion. GDTF teilt eine Funktion oft in Abschnitte (Pan: „unten – Center – oben“):
+// deshalb vom größten passenden Abschnitt aus alle direkt anschließenden derselben Art dazunehmen – sonst führe Pan nur den halben Weg.
+function cont(out, chans, x, types) { const all = chans[0][1].caps, ok = (c) => (types || []).includes(c[2]), caps = all.filter(ok); let lo = 0, hi = 255.999;
+  if (caps.length) { const best = caps.reduce((a, b) => (b[1] - b[0] > a[1] - a[0] ? b : a)); let i = all.indexOf(best), j = i;
+    while (i > 0 && ok(all[i - 1]) && all[i][0] - all[i - 1][1] <= 1) i--; while (j < all.length - 1 && ok(all[j + 1]) && all[j + 1][0] - all[j][1] <= 1) j++;
+    lo = all[i][0]; hi = all[j][1] + 0.999; }
   put(out, chans, lo + Math.max(0, Math.min(1, x)) * (hi - lo)); }
 const hexRgb = (h) => { h = String(h || "#ffffff").replace("#", ""); return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) || 0); };
 function rgbHsv([r, g, b]) { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; let h = 0;
@@ -1074,19 +1078,32 @@ function fixtureValues(fx, mode, level, color) {
     [["red", r], ["green", g], ["blue", b], ["white", Math.min(r, g, b)]].forEach(([n, x]) => (slots[n] || []).forEach((o) => (v[o] = Math.round(x * k)))); ["pan", "tilt"].forEach((n) => (slots[n] || []).forEach((o) => (v[o] = 128))); }
   Object.entries(fx.preset || {}).forEach(([o, x]) => (v[+o] = +x)); if (!Object.keys(v).length) v[1] = level; return v;
 }
+// Pan/Tilt-Kanäle einer Lampe: aus dem Profil (GDTF/Bibliothek mit Fein-Kanal, also 16 Bit; aus RDM gelernt 8 Bit) oder aus den RDM-Slots der Lampe. null = kann sich nicht bewegen.
+function ptChans(f) {
+  const src = f.id != null ? PROG.get(f.id) : null;
+  if (src) { const [p, m] = PROG.resolve(src);
+    if (p && m) { const g = [...groups(m).values()], pick = (a) => g.filter((ch) => ch[0][1].a === a), pan = pick("pan"), tilt = pick("tilt"); return pan.length || tilt.length ? { pan, tilt } : null; } }
+  const s = f.slots || {}, mk = (n) => (s[n] || []).map((o) => [[+o, { caps: [] }]]);
+  return (s.pan || []).length || (s.tilt || []).length ? { pan: mk("pan"), tilt: mk("tilt") } : null;
+}
 class Walk {
-  constructor(list, o) { Object.assign(this, { list, mode: o.mode || "preset", level: o.level ?? 255, interval: +o.interval || 0, index: Math.max(0, Math.min(+o.index || 0, list.length - 1)), all_on: !!o.all_on, color: o.color, style: o.style || "single", title: o.title || "", pulse: o.pulse || null, t0: performance.now(), last: 0 }); }
+  constructor(list, o) { Object.assign(this, { list, mode: o.mode || "preset", level: o.level ?? 255, interval: +o.interval || 0, index: Math.max(0, Math.min(+o.index || 0, list.length - 1)), all_on: !!o.all_on, color: o.color, style: o.style || "single", title: o.title || "", pulse: o.pulse || null, move: o.move || null, t0: performance.now(), last: 0 }); }
   frames(now) { const dt = (now - this.t0) / 1000;
     if (this.interval > 0 && !this.all_on && dt - this.last >= this.interval) { this.index = (this.index + 1) % this.list.length; this.last = dt; }
     const on = this.all_on ? this.list : this.style === "fill" ? this.list.slice(0, this.index + 1) : [this.list[this.index]], fr = {};
     this.list.forEach((f) => (fr[f.universe] ||= new Uint8Array(512)));
     // Pulsieren: zwischen den Werten der Lampe (A) und ihrem zweiten Satz f.alt (B – dunkel oder zweite Farbe) hin und her
     const P = this.pulse, ph = P ? (dt / P.period) % 1 : 0, mix = !P ? 0 : P.hard ? (ph < 0.5 ? 0 : 1) : 0.5 - 0.5 * Math.cos(2 * Math.PI * ph);
+    const M = this.move, ang = M ? (2 * Math.PI * dt) / M.period : 0;
     on.forEach((f) => { const b = fr[f.universe]; let v = fixtureValues(f, this.mode, this.level, this.color);
       if (P && f.alt) { const o = {}; new Set([...Object.keys(v), ...Object.keys(f.alt)]).forEach((k) => { const a = +v[k] || 0, z = +f.alt[k] || 0; o[k] = Math.round(a + (z - a) * mix); }); v = o; }
+      // Bewegung: Pan/Tilt als Anteil 0…1 um die gewählte Position. Tilt bekommt den doppelten Anteil – bei üblichen 540°/270° ist das derselbe Winkel.
+      if (M && f.pt) { let pn = M.pan, tl = M.tilt;
+        if (M.kind === "pan") pn += M.size * Math.sin(ang); else if (M.kind === "tilt") tl += 2 * M.size * Math.sin(ang); else if (M.kind === "circle") { pn += M.size * Math.cos(ang); tl += 2 * M.size * Math.sin(ang); }
+        f.pt.pan.forEach((ch) => cont(v, ch, pn, CONT.pan)); f.pt.tilt.forEach((ch) => cont(v, ch, tl, CONT.tilt)); }
       Object.entries(v).forEach(([o, x]) => { const c = f.address + +o - 1; if (c >= 1 && c <= 512) b[c - 1] = Math.max(b[c - 1], x); }); });
     return fr; }
-  describe() { const c = this.list[this.index]; return { kind: "walk", index: this.index, count: this.list.length, all_on: this.all_on, interval: this.interval, mode: this.mode, style: this.style, title: this.title, pulse: this.pulse ? this.pulse.kind : "", ids: this.all_on ? this.list.map((f) => f.id).filter((x) => x != null) : null,
+  describe() { const c = this.list[this.index]; return { kind: "walk", index: this.index, count: this.list.length, all_on: this.all_on, interval: this.interval, mode: this.mode, style: this.style, title: this.title, pulse: this.pulse ? this.pulse.kind : "", move: this.move ? this.move.kind || "pos" : "", ids: this.all_on ? this.list.map((f) => f.id).filter((x) => x != null) : null,
     color: "#" + this.color.map((x) => x.toString(16).padStart(2, "0")).join(""), fixture: c, text: this.all_on ? "Alle Fixtures an" : `${this.title || "Rig-Check"} ${this.index + 1}/${this.list.length}: ${c?.fid != null ? "FID " + c.fid + " " : ""}${c?.name || ""}` }; }
 }
 class Chase {
@@ -1700,12 +1717,22 @@ async function simpleWalk(b) {
     list.forEach((f, i) => (f.alt = fixtureValues(twin[i], "preset", l2, c2)));
     pulse = { kind: b.pulse, period: Math.max(0.2, Math.min(20, +b.period || 1.5)), hard: !!b.hard };
   }
+  // Bewegung: feste Position und/oder Schwenken, Neigen, Kreis – nur für Lampen mit Pan/Tilt
+  let move = null, movers = 0;
+  if (b.pan != null || b.tilt != null || b.move) {
+    const part = (x, d) => (x != null && Number.isFinite(+x) ? Math.max(0, Math.min(1, +x)) : d);
+    list.forEach((f) => { f.pt = ptChans(f); if (f.pt) movers++; });
+    if (movers) move = { pan: part(b.pan, 0.5), tilt: part(b.tilt, 0.5), kind: ["pan", "tilt", "circle"].includes(b.move) ? b.move : "", size: Math.max(0.01, Math.min(0.25, +b.move_size || 0.1)), period: Math.max(1, Math.min(60, +b.move_period || 4)) };
+  }
   const prev = st.effect;
-  st.effect = new Walk(list, { interval: +b.interval || 0, all_on: !!b.all_on, color, level: lvl, title: b.title || "", style: "single", pulse });
-  if (pulse && prev instanceof Walk && prev.pulse && prev.all_on && b.all_on) st.effect.t0 = prev.t0;      // Takt beim Dazuwählen nicht neu starten
+  const w = (st.effect = new Walk(list, { interval: +b.interval || 0, all_on: !!b.all_on, color, level: lvl, title: b.title || "", style: "single", pulse, move }));
+  if (prev instanceof Walk) {
+    if ((pulse || move) && (prev.pulse || prev.move) && prev.all_on && b.all_on) w.t0 = prev.t0;      // Takt beim Dazuwählen oder Verstellen nicht neu starten
+    else if (b.keep && !prev.all_on && !b.all_on && prev.list.length === list.length) { w.t0 = prev.t0; w.last = prev.last; w.index = prev.index; }      // Chaser läuft an seiner Stelle weiter
+  }
   st.output_on = true; st.blackout = false;
   emit("status", statusJson());
-  return { ok: true, count: list.length, status: statusJson() };
+  return { ok: true, count: list.length, movers, status: statusJson() };
 }
 
 // ---------------------------------------------------------------- Pläne (Projekte) und Zeichnung als Hintergrund

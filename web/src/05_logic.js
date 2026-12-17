@@ -129,19 +129,32 @@ function fixtureValues(fx, mode, level, color) {
     [["red", r], ["green", g], ["blue", b], ["white", Math.min(r, g, b)]].forEach(([n, x]) => (slots[n] || []).forEach((o) => (v[o] = Math.round(x * k)))); ["pan", "tilt"].forEach((n) => (slots[n] || []).forEach((o) => (v[o] = 128))); }
   Object.entries(fx.preset || {}).forEach(([o, x]) => (v[+o] = +x)); if (!Object.keys(v).length) v[1] = level; return v;
 }
+// Pan/Tilt-Kanäle einer Lampe: aus dem Profil (GDTF/Bibliothek mit Fein-Kanal, also 16 Bit; aus RDM gelernt 8 Bit) oder aus den RDM-Slots der Lampe. null = kann sich nicht bewegen.
+function ptChans(f) {
+  const src = f.id != null ? PROG.get(f.id) : null;
+  if (src) { const [p, m] = PROG.resolve(src);
+    if (p && m) { const g = [...groups(m).values()], pick = (a) => g.filter((ch) => ch[0][1].a === a), pan = pick("pan"), tilt = pick("tilt"); return pan.length || tilt.length ? { pan, tilt } : null; } }
+  const s = f.slots || {}, mk = (n) => (s[n] || []).map((o) => [[+o, { caps: [] }]]);
+  return (s.pan || []).length || (s.tilt || []).length ? { pan: mk("pan"), tilt: mk("tilt") } : null;
+}
 class Walk {
-  constructor(list, o) { Object.assign(this, { list, mode: o.mode || "preset", level: o.level ?? 255, interval: +o.interval || 0, index: Math.max(0, Math.min(+o.index || 0, list.length - 1)), all_on: !!o.all_on, color: o.color, style: o.style || "single", title: o.title || "", pulse: o.pulse || null, t0: performance.now(), last: 0 }); }
+  constructor(list, o) { Object.assign(this, { list, mode: o.mode || "preset", level: o.level ?? 255, interval: +o.interval || 0, index: Math.max(0, Math.min(+o.index || 0, list.length - 1)), all_on: !!o.all_on, color: o.color, style: o.style || "single", title: o.title || "", pulse: o.pulse || null, move: o.move || null, t0: performance.now(), last: 0 }); }
   frames(now) { const dt = (now - this.t0) / 1000;
     if (this.interval > 0 && !this.all_on && dt - this.last >= this.interval) { this.index = (this.index + 1) % this.list.length; this.last = dt; }
     const on = this.all_on ? this.list : this.style === "fill" ? this.list.slice(0, this.index + 1) : [this.list[this.index]], fr = {};
     this.list.forEach((f) => (fr[f.universe] ||= new Uint8Array(512)));
     // Pulsieren: zwischen den Werten der Lampe (A) und ihrem zweiten Satz f.alt (B – dunkel oder zweite Farbe) hin und her
     const P = this.pulse, ph = P ? (dt / P.period) % 1 : 0, mix = !P ? 0 : P.hard ? (ph < 0.5 ? 0 : 1) : 0.5 - 0.5 * Math.cos(2 * Math.PI * ph);
+    const M = this.move, ang = M ? (2 * Math.PI * dt) / M.period : 0;
     on.forEach((f) => { const b = fr[f.universe]; let v = fixtureValues(f, this.mode, this.level, this.color);
       if (P && f.alt) { const o = {}; new Set([...Object.keys(v), ...Object.keys(f.alt)]).forEach((k) => { const a = +v[k] || 0, z = +f.alt[k] || 0; o[k] = Math.round(a + (z - a) * mix); }); v = o; }
+      // Bewegung: Pan/Tilt als Anteil 0…1 um die gewählte Position. Tilt bekommt den doppelten Anteil – bei üblichen 540°/270° ist das derselbe Winkel.
+      if (M && f.pt) { let pn = M.pan, tl = M.tilt;
+        if (M.kind === "pan") pn += M.size * Math.sin(ang); else if (M.kind === "tilt") tl += 2 * M.size * Math.sin(ang); else if (M.kind === "circle") { pn += M.size * Math.cos(ang); tl += 2 * M.size * Math.sin(ang); }
+        f.pt.pan.forEach((ch) => cont(v, ch, pn, CONT.pan)); f.pt.tilt.forEach((ch) => cont(v, ch, tl, CONT.tilt)); }
       Object.entries(v).forEach(([o, x]) => { const c = f.address + +o - 1; if (c >= 1 && c <= 512) b[c - 1] = Math.max(b[c - 1], x); }); });
     return fr; }
-  describe() { const c = this.list[this.index]; return { kind: "walk", index: this.index, count: this.list.length, all_on: this.all_on, interval: this.interval, mode: this.mode, style: this.style, title: this.title, pulse: this.pulse ? this.pulse.kind : "", ids: this.all_on ? this.list.map((f) => f.id).filter((x) => x != null) : null,
+  describe() { const c = this.list[this.index]; return { kind: "walk", index: this.index, count: this.list.length, all_on: this.all_on, interval: this.interval, mode: this.mode, style: this.style, title: this.title, pulse: this.pulse ? this.pulse.kind : "", move: this.move ? this.move.kind || "pos" : "", ids: this.all_on ? this.list.map((f) => f.id).filter((x) => x != null) : null,
     color: "#" + this.color.map((x) => x.toString(16).padStart(2, "0")).join(""), fixture: c, text: this.all_on ? "Alle Fixtures an" : `${this.title || "Rig-Check"} ${this.index + 1}/${this.list.length}: ${c?.fid != null ? "FID " + c.fid + " " : ""}${c?.name || ""}` }; }
 }
 class Chase {
