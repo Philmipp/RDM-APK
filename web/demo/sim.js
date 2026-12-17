@@ -79,7 +79,8 @@
         if (G) return [ACK, [f.pers, T.pers.length]];
         if (pd[0] < 1 || pd[0] > T.pers.length) return [NACK, be16(6)]; f.pers = pd[0]; return [ACK, []];
       case PID.PERS_DESC: if (G) { const p = T.pers[pd[0] - 1]; if (!p) return [NACK, be16(6)]; return [ACK, [pd[0], ...be16(p[0]), ...ascii(p[1])]]; } break;
-      case PID.SLOT_INFO: if (G) return [ACK, P[2].flatMap((l, i) => [...be16(i), 0, ...be16(l)])]; break;
+      case PID.SLOT_INFO: if (G && window.__simNoSlots) return [NACK, be16(0)];      // Test: Lampe verrät ihre Kanäle nicht (wie manche echte)
+        if (G) return [ACK, P[2].flatMap((l, i) => [...be16(i), 0, ...be16(l)])]; break;
       case PID.SENSOR_DEF: if (G) return [ACK, [0, 0, 1, 1, ...s16(-400), ...s16(1500), ...s16(0), ...s16(650), 3, ...ascii("LED Temp")]]; break;
       case PID.SENSOR_VAL: if (G) return [ACK, [0, ...s16(f.temp), ...s16(300), ...s16(f.temp + 40), ...s16(0)]]; break;
       case PID.HOURS: if (G) return [ACK, be32(f.hours)]; break;

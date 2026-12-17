@@ -115,6 +115,15 @@ async function simpleWalk(b) {
     if (!list.length) return [400, { ok: false, error: b.ids ? "Keine Lampen gewählt" : "Keine FIDs in diesem Bereich im Plan" }];
     await prepare(list, color, lvl);
   }
+  // Wie kommt Licht? Bekannte Lampen über DMX. Sind die Kanäle unbekannt (kein Profil, keine brauchbaren RDM-Slots), wäre nur Kanal 1 an –
+  // bei den meisten LED-Lampen bleibt das dunkel. Dann: mit RDM über Identify, ohne RDM bis 10 Kanäle alle Kanäle voll. via "identify" nimmt Identify für alle RDM-Lampen.
+  const via = b.via === "identify" ? "identify" : "dmx";
+  list.forEach((f) => {
+    const d = f.uid && st.devices[f.uid] && !st.devices[f.uid].missing ? st.devices[f.uid] : f.id != null ? devForFixture(f) : null, known = lightKnown(f);
+    if (d && (via === "identify" || !known)) { f.ident = true; f.uid = d.uid; }
+    else if (!known) { f.guess = true; if ((f.footprint || 1) <= 10) f.all = true; }
+  });
+  if (via === "identify" && !list.some((f) => f.ident)) return [400, { ok: false, error: "Keine dieser Lampen wurde per RDM gefunden – Identify geht nur mit RDM" }];
   // Pulsieren: zweiter Wertesatz je Lampe – "dim" = dieselbe Farbe ganz dunkel, "color" = zweite Farbe
   let pulse = null;
   if (b.pulse === "dim" || b.pulse === "color") {
@@ -138,7 +147,7 @@ async function simpleWalk(b) {
   }
   st.output_on = true; st.blackout = false;
   emit("status", statusJson());
-  return { ok: true, count: list.length, movers, status: statusJson() };
+  return { ok: true, count: list.length, movers, ident: list.filter((f) => f.ident).length, guess: list.filter((f) => f.guess).length, status: statusJson() };
 }
 
 // ---------------------------------------------------------------- Pläne (Projekte) und Zeichnung als Hintergrund

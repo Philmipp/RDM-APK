@@ -1078,6 +1078,19 @@ function fixtureValues(fx, mode, level, color) {
     [["red", r], ["green", g], ["blue", b], ["white", Math.min(r, g, b)]].forEach(([n, x]) => (slots[n] || []).forEach((o) => (v[o] = Math.round(x * k)))); ["pan", "tilt"].forEach((n) => (slots[n] || []).forEach((o) => (v[o] = 128))); }
   Object.entries(fx.preset || {}).forEach(([o, x]) => (v[+o] = +x)); if (!Object.keys(v).length) v[1] = level; return v;
 }
+// Identify als Licht: Lampen des laufenden Effekts, die über RDM-Identify gezeigt werden (Kanäle unbekannt oder so gewählt).
+// Soll (aus dem Effekt) und Ist werden bei jedem Takt abgeglichen – erst die neue Lampe an, dann die alte aus. Ohne Effekt geht alles wieder aus.
+const identHave = new Set(); let identBusy = false;
+function identWant() { const e = st.effect; if (!(e instanceof Walk)) return new Set();
+  return new Set((e.all_on ? e.list : [e.list[e.index]]).filter((f) => f && f.ident && f.uid && st.devices[f.uid]).map((f) => f.uid)); }
+async function identSync() {
+  if (identBusy) return; const want = identWant(), on = [...want].filter((u) => !identHave.has(u)), off = [...identHave].filter((u) => !want.has(u));
+  if (!on.length && !off.length) return; identBusy = true;
+  try { for (const u of on) { identHave.add(u); await identify(u, true); } for (const u of off) { identHave.delete(u); if (st.devices[u]) await identify(u, false); } }
+  catch (e) { console.warn("Identify", e); } finally { identBusy = false; }
+}
+// Weiß die App, welche Kanäle Licht machen? (Profil, einfacher Fluter, feste Werte oder brauchbare RDM-Slots)
+const lightKnown = (f) => !!(f.fixed || f.all || Object.keys(f.preset || {}).length || ["intensity", "red", "green", "blue", "white"].some((r) => ((f.slots || {})[r] || []).length));
 // Pan/Tilt-Kanäle einer Lampe: aus dem Profil (GDTF/Bibliothek mit Fein-Kanal, also 16 Bit; aus RDM gelernt 8 Bit) oder aus den RDM-Slots der Lampe. null = kann sich nicht bewegen.
 function ptChans(f) {
   const src = f.id != null ? PROG.get(f.id) : null;
@@ -1095,7 +1108,8 @@ class Walk {
     // Pulsieren: zwischen den Werten der Lampe (A) und ihrem zweiten Satz f.alt (B – dunkel oder zweite Farbe) hin und her
     const P = this.pulse, ph = P ? (dt / P.period) % 1 : 0, mix = !P ? 0 : P.hard ? (ph < 0.5 ? 0 : 1) : 0.5 - 0.5 * Math.cos(2 * Math.PI * ph);
     const M = this.move, ang = M ? (2 * Math.PI * dt) / M.period : 0;
-    on.forEach((f) => { const b = fr[f.universe]; let v = fixtureValues(f, this.mode, this.level, this.color);
+    on.forEach((f) => { if (f.ident) return;      // diese Lampe zeigt sich über RDM-Identify, nicht über DMX (siehe identSync)
+      const b = fr[f.universe]; let v = fixtureValues(f, this.mode, this.level, this.color);
       if (P && f.alt) { const o = {}; new Set([...Object.keys(v), ...Object.keys(f.alt)]).forEach((k) => { const a = +v[k] || 0, z = +f.alt[k] || 0; o[k] = Math.round(a + (z - a) * mix); }); v = o; }
       // Bewegung: Pan/Tilt als Anteil 0…1 um die gewählte Position. Tilt bekommt den doppelten Anteil – bei üblichen 540°/270° ist das derselbe Winkel.
       if (M && f.pt) { let pn = M.pan, tl = M.tilt;
@@ -1103,7 +1117,7 @@ class Walk {
         f.pt.pan.forEach((ch) => cont(v, ch, pn, CONT.pan)); f.pt.tilt.forEach((ch) => cont(v, ch, tl, CONT.tilt)); }
       Object.entries(v).forEach(([o, x]) => { const c = f.address + +o - 1; if (c >= 1 && c <= 512) b[c - 1] = Math.max(b[c - 1], x); }); });
     return fr; }
-  describe() { const c = this.list[this.index]; return { kind: "walk", index: this.index, count: this.list.length, all_on: this.all_on, interval: this.interval, mode: this.mode, style: this.style, title: this.title, pulse: this.pulse ? this.pulse.kind : "", move: this.move ? this.move.kind || "pos" : "", ids: this.all_on ? this.list.map((f) => f.id).filter((x) => x != null) : null,
+  describe() { const c = this.list[this.index]; return { kind: "walk", index: this.index, count: this.list.length, all_on: this.all_on, interval: this.interval, mode: this.mode, style: this.style, title: this.title, ident: this.list.filter((f) => f.ident).length, guess: this.list.filter((f) => f.guess).length, pulse: this.pulse ? this.pulse.kind : "", move: this.move ? this.move.kind || "pos" : "", ids: this.all_on ? this.list.map((f) => f.id).filter((x) => x != null) : null,
     color: "#" + this.color.map((x) => x.toString(16).padStart(2, "0")).join(""), fixture: c, text: this.all_on ? "Alle Fixtures an" : `${this.title || "Rig-Check"} ${this.index + 1}/${this.list.length}: ${c?.fid != null ? "FID " + c.fid + " " : ""}${c?.name || ""}` }; }
 }
 class Chase {
@@ -1372,6 +1386,7 @@ let lastIdx = null, lastSend = 0;
 function tick() {
   const now = performance.now();
   const fx = st.effect ? st.effect.frames(now) : {};
+  identSync();
   let layer = {};
   try { layer = PROG.tick(); } catch (e) { console.warn("Programmer", e); }
   Object.keys(layer).forEach((u) => st.active.add(+u));
@@ -1709,6 +1724,15 @@ async function simpleWalk(b) {
     if (!list.length) return [400, { ok: false, error: b.ids ? "Keine Lampen gewählt" : "Keine FIDs in diesem Bereich im Plan" }];
     await prepare(list, color, lvl);
   }
+  // Wie kommt Licht? Bekannte Lampen über DMX. Sind die Kanäle unbekannt (kein Profil, keine brauchbaren RDM-Slots), wäre nur Kanal 1 an –
+  // bei den meisten LED-Lampen bleibt das dunkel. Dann: mit RDM über Identify, ohne RDM bis 10 Kanäle alle Kanäle voll. via "identify" nimmt Identify für alle RDM-Lampen.
+  const via = b.via === "identify" ? "identify" : "dmx";
+  list.forEach((f) => {
+    const d = f.uid && st.devices[f.uid] && !st.devices[f.uid].missing ? st.devices[f.uid] : f.id != null ? devForFixture(f) : null, known = lightKnown(f);
+    if (d && (via === "identify" || !known)) { f.ident = true; f.uid = d.uid; }
+    else if (!known) { f.guess = true; if ((f.footprint || 1) <= 10) f.all = true; }
+  });
+  if (via === "identify" && !list.some((f) => f.ident)) return [400, { ok: false, error: "Keine dieser Lampen wurde per RDM gefunden – Identify geht nur mit RDM" }];
   // Pulsieren: zweiter Wertesatz je Lampe – "dim" = dieselbe Farbe ganz dunkel, "color" = zweite Farbe
   let pulse = null;
   if (b.pulse === "dim" || b.pulse === "color") {
@@ -1732,7 +1756,7 @@ async function simpleWalk(b) {
   }
   st.output_on = true; st.blackout = false;
   emit("status", statusJson());
-  return { ok: true, count: list.length, movers, status: statusJson() };
+  return { ok: true, count: list.length, movers, ident: list.filter((f) => f.ident).length, guess: list.filter((f) => f.guess).length, status: statusJson() };
 }
 
 // ---------------------------------------------------------------- Pläne (Projekte) und Zeichnung als Hintergrund

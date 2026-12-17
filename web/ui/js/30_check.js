@@ -140,6 +140,7 @@ function fixtureSheet(id) {
   if (!r) return;
   const devUid = r.uid || (r.fix && r.fix.uid) || null;
   const col = statusColor(r.status), canLocate = !!(r.uid && U.devices.find((d) => d.uid === r.uid && !d.missing));
+  const idUid = r.uid, idOn = () => !!(U.devices.find((d) => d.uid === idUid) || {}).identify;
   sheet(`<h2>FID ${r.fid ?? "–"} <span class="muted">· ${esc(r.model)}</span></h2>
     <div class="card list"><div class="srow"><span class="slabel">Zustand</span><span class="sval left"><i class="sdot" style="background:${col}"></i>${ST_TXT[r.status] || r.status}</span></div>
       <div class="srow"><span class="slabel">Plan</span><span class="sval left">${at(r.universe, r.address)} · ${r.footprint || "?"}ch${r.mode ? " · " + esc(r.mode) : ""}</span></div>
@@ -148,9 +149,10 @@ function fixtureSheet(id) {
     ${r.msg ? `<p class="muted">${esc(r.msg)}</p>` : ""}
     ${r.fix ? `<button class="big amber" id="fFix">Richtig setzen</button>` : ""}
     ${devUid ? `<button class="btn wide" id="fFid">Das ist eine andere FID …</button>` : ""}
-    <div class="two"><button class="btn" id="fLit">${ICON.bulb} Anleuchten</button>${canLocate ? `<button class="btn" id="fLoc">Blinken</button>` : `<button class="btn" id="fOk">${r.status === "visual_ok" ? "Haken entfernen" : "Als OK abhaken"}</button>`}</div>`, (b) => {
+    <div class="two"><button class="btn" id="fLit">${ICON.bulb} Anleuchten</button>${canLocate ? `<button class="btn ${idOn() ? "on" : ""}" id="fLoc" aria-pressed="${idOn() ? "true" : "false"}">${idOn() ? "Identify: an" : "Identify: aus"}</button>` : `<button class="btn" id="fOk">${r.status === "visual_ok" ? "Haken entfernen" : "Als OK abhaken"}</button>`}</div>`, (b) => {
     $("#fLit", b).onclick = () => { lightIds([r.id], `FID ${r.fid} leuchtet`); closeSheet(); };
-    const loc = $("#fLoc", b); if (loc) loc.onclick = async () => { await api("/api/check/locate", { id: r.id, uid: r.uid }); toast(`FID ${r.fid} blinkt`); };
+    const loc = $("#fLoc", b); if (loc) loc.onclick = async () => { loc.disabled = true; await identToggle(idUid); loc.disabled = false;
+      loc.classList.toggle("on", idOn()); loc.setAttribute("aria-pressed", idOn() ? "true" : "false"); loc.textContent = idOn() ? "Identify: an" : "Identify: aus"; };
     const okb = $("#fOk", b); if (okb) okb.onclick = async () => { await api("/api/check/mark", { id: r.id, check: r.status === "visual_ok" ? null : "ok" }); vib("ok"); closeSheet(); reloadCheck(); };
     const ff = $("#fFid", b); if (ff) ff.onclick = async () => {
       // Lampe gehört zu einer anderen FID: Adresse, Modus und Label dieser FID setzen und die Lampe ihr zuordnen
@@ -164,7 +166,7 @@ function fixtureSheet(id) {
       closeSheet(); reloadCheck();
     };
     const fx = $("#fFix", b); if (fx) fx.onclick = async () => { fx.disabled = true; fx.textContent = "wird gesetzt …"; const res = await api("/api/check/fix", { id: r.id, uid: r.fix.uid }); vib(res.ok ? "ok" : "err"); toast(res.ok ? "Gesetzt" : res.error || "Fehler", !res.ok); closeSheet(); reloadCheck(); };
-  }, () => { if (r.uid) api("/api/check/locate", { id: r.id, uid: r.uid, on: false }); });
+  });      // Identify bleibt so, wie man es geschaltet hat – auf der Startseite steht, wo es noch an ist
 }
 
 // ------------------------------------------------------------ Sichtprüfung der Lampen ohne RDM (Lauter = Ja, Leiser = Nein)

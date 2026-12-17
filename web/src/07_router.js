@@ -4,6 +4,7 @@ let lastIdx = null, lastSend = 0;
 function tick() {
   const now = performance.now();
   const fx = st.effect ? st.effect.frames(now) : {};
+  identSync();
   let layer = {};
   try { layer = PROG.tick(); } catch (e) { console.warn("Programmer", e); }
   Object.keys(layer).forEach((u) => st.active.add(+u));

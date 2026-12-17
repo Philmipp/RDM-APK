@@ -231,7 +231,8 @@ code { font-size: 13px; }
 .tricon { width: 46px; height: 46px; border-radius: 14px; background: var(--card2); display: flex; align-items: center; justify-content: center; flex: none; }
 .trow .ttext b { font-size: 18px; } .trow .ttext small { font-size: 14px; color: var(--muted); }
 .dlist { padding: 4px 6px; }
-.drow { width: 100%; min-height: 60px; display: flex; align-items: center; gap: 12px; padding: 6px 6px; text-align: left; border-bottom: 1px solid var(--line); }
+.drow { width: 100%; min-height: 60px; display: flex; align-items: center; gap: 8px; padding: 6px 6px; border-bottom: 1px solid var(--line); }
+.dgo { flex: 1; min-width: 0; min-height: 52px; display: flex; align-items: center; gap: 12px; text-align: left; }
 .drow:last-child { border-bottom: 0; } .drow.gone { opacity: .55; }
 .dfid { min-width: 44px; height: 36px; border-radius: 10px; background: var(--card2); display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 15px; padding: 0 6px; }
 .dfid.nofid { color: var(--gray); } .dfid.nofid svg { width: 20px; height: 20px; }
@@ -364,3 +365,12 @@ pre.lic { white-space: pre-wrap; font-size: 12px; color: var(--soft); max-height
 .seg.plain.four button { font-size: 13px; padding: 0 2px; }
 #mvMid { margin-top: 8px; width: 100%; }
 #mvMid + .label { margin-top: 16px; }
+.idbtn { flex: none; min-width: 64px; min-height: 48px; padding: 0 10px; border-radius: 12px; background: var(--card2); color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; font-weight: 800; }
+.idbtn svg { width: 20px; height: 20px; }
+.idbtn.on { background: var(--amber, #ffc400); color: #111418; }
+.idbtn.inline { margin-top: 8px; align-self: flex-start; }
+.idhead { display: flex; align-items: center; gap: 10px; margin: 4px 0 10px; }
+.idhead span { flex: 1; font-size: 14px; line-height: 1.3; }
+.idhead .btn { min-height: 46px; padding: 0 14px; flex: none; }
+.idhead .btn:disabled { opacity: .4; }
+.btn.on { background: var(--amber, #ffc400); color: #111418; }

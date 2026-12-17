@@ -15,11 +15,18 @@ async function loadTypes(refresh = false) {
 }
 const curType = () => (U.types || []).find((t) => t.model === U.model);
 const curLamp = () => { const t = curType(); if (!t || !t.lamps.length) return null; const i = Math.min(U.pos[t.model] || 0, t.lamps.length - 1); return t.lamps[i]; };
+// Die Lampe, die gerade dran ist, zeigt sich per Identify. Mit dem Schalter in der Karte lässt sich das abstellen (U.identOff) –
+// dann bleibt es auch bei den nächsten Lampen aus, bis man es wieder einschaltet.
 async function locate() {
   const l = curLamp(); if (!l || U.located === l.uid) return;
   const prev = U.located; U.located = l.uid;
   if (prev) await api("/api/rdm/identify", { uid: prev, on: false });
-  await api("/api/rdm/identify", { uid: l.uid, on: true });
+  if (!U.identOff) await api("/api/rdm/identify", { uid: l.uid, on: true });
+}
+async function addrIdent() {
+  const l = curLamp(); if (!l) return;
+  U.identOff = !U.identOff; await identToggle(l.uid, !U.identOff);
+  if (U.screen === "addr") render(); if (PF) planFullUpdate();
 }
 function modeLabel(t, p) {
   const m = t.modes.find((x) => x.personality === +p); if (!m) return `Modus ${p}`;
@@ -52,8 +59,9 @@ function addrCount() {
 }
 function lampCard(t, l, i) {
   return `<div class="card lamp"><button class="nav" data-nav="-1" aria-label="Vorige Lampe dieses Typs">${ICON.back}</button>
-    <div class="lampinfo"><span class="kicker">BLINKT · ${i + 1} VON ${t.count}</span><span class="lname">${esc(t.model)}</span>
-      <span class="muted">${l.fid != null ? "FID " + l.fid + " · " : ""}${uNum(l.universe)}.${l.address} · ${l.footprint || 1}ch${l.label && l.fid == null ? " · " + esc(l.label) : ""}</span></div>
+    <div class="lampinfo"><span class="kicker">${U.identOff ? "IDENTIFY AUS" : "BLINKT"} · ${i + 1} VON ${t.count}</span><span class="lname">${esc(t.model)}</span>
+      <span class="muted">${l.fid != null ? "FID " + l.fid + " · " : ""}${uNum(l.universe)}.${l.address} · ${l.footprint || 1}ch${l.label && l.fid == null ? " · " + esc(l.label) : ""}</span>
+      <button class="idbtn inline ${U.identOff ? "" : "on"}" id="aIdent" aria-pressed="${U.identOff ? "false" : "true"}" aria-label="Identify ${U.identOff ? "einschalten" : "ausschalten"}">${ICON.bulb}<span>Identify: ${U.identOff ? "aus" : "an"}</span></button></div>
     <button class="nav" data-nav="1" aria-label="Nächste Lampe dieses Typs">${ICON.next}</button></div>`;
 }
 SCREENS.addr = () => {
@@ -116,6 +124,7 @@ BIND.addr = (el) => {
   };
   const mc = $("#mCancel", el); if (mc) mc.onclick = () => { U.pendingMode = null; U.modeOpen = false; render(); };
   $$("[data-nav]", el).forEach((b) => (b.onclick = () => addrMove(+b.dataset.nav)));
+  const ai = $("#aIdent", el); if (ai) ai.onclick = addrIdent;
   $$("[data-k]", el).forEach((b) => (b.onclick = () => addrKey(b.dataset.k)));
   const cv = $("#pvAddr", el);
   if (cv) {
@@ -132,7 +141,7 @@ function addrFull() {
     footer: () => { const t = curType(), l = curLamp(); if (!t || !l) return "";
       return `${lampCard(t, l, U.pos[t.model] || 0)}<div class="card pick">${pickLine()}</div>
         <button class="big amber" id="fOk" ${pickedFixture() ? "" : "disabled"}>${pickedFixture() ? `FID ${pickedFixture().fid ?? ""} übernehmen` : "Übernehmen"}</button>`; },
-    bindFooter: (f) => { $$("[data-nav]", f).forEach((b) => (b.onclick = () => addrMove(+b.dataset.nav))); const o = $("#fOk", f); if (o) o.onclick = () => addrKey("OK"); },
+    bindFooter: (f) => { $$("[data-nav]", f).forEach((b) => (b.onclick = () => addrMove(+b.dataset.nav))); const ai = $("#aIdent", f); if (ai) ai.onclick = addrIdent; const o = $("#fOk", f); if (o) o.onclick = () => addrKey("OK"); },
     onClose: () => render() });
 }
 ENTER.addr = () => { U.modeOpen = false; U.entry = hasPos() ? (U.entry || "plan") : "keys"; loadTypes(); };

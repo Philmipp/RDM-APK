@@ -76,17 +76,20 @@ SCREENS.devices = () => {
   const groups = Object.keys(g).sort((a, b) => g[b].length - g[a].length).map((m) => {
     const l = g[m].sort((a, b) => a.universe - b.universe || (a.info?.start_address || 0) - (b.info?.start_address || 0));
     return `<h3>${esc(m)} <span class="muted">· ${l.length}</span></h3><div class="card dlist">${l.map((d) => { const fid = fidOf(d);
-      return `<button class="drow ${d.missing ? "gone" : ""}" data-dev="${esc(d.uid)}"><span class="dfid ${fid != null ? "" : "nofid"}">${fid != null ? esc(fid) : ICON.lamp}</span>
-        <span class="dmain"><b>${d.info ? `${uNum(d.universe)}.${d.info.start_address}` : "?"}</b><small>${d.missing ? "antwortet nicht" : `${d.info?.footprint || "?"}ch${d.personality_name ? " · " + esc(d.personality_name) : ""}${d.label ? " · " + esc(d.label) : ""}`}</small></span>
-        ${d.identify ? '<span class="tag warn">blinkt</span>' : ""}${ICON.next}</button>`; }).join("")}</div>`;
+      return `<div class="drow ${d.missing ? "gone" : ""}"><button class="dgo" data-dev="${esc(d.uid)}"><span class="dfid ${fid != null ? "" : "nofid"}">${fid != null ? esc(fid) : ICON.lamp}</span>
+        <span class="dmain"><b>${d.info ? `${uNum(d.universe)}.${d.info.start_address}` : "?"}</b><small>${d.missing ? "antwortet nicht" : `${d.info?.footprint || "?"}ch${d.personality_name ? " · " + esc(d.personality_name) : ""}${d.label ? " · " + esc(d.label) : ""}`}</small></span>${ICON.next}</button>
+        ${d.missing ? "" : `<button class="idbtn ${d.identify ? "on" : ""}" data-id="${esc(d.uid)}" aria-pressed="${d.identify ? "true" : "false"}" aria-label="Identify ${d.identify ? "ausschalten" : "einschalten"}">${ICON.bulb}<span>${d.identify ? "an" : "aus"}</span></button>`}</div>`; }).join("")}</div>`;
   }).join("");
   return header("Lampen", `<button class="icon" id="dDisc" aria-label="Neu suchen">${ICON.refresh}</button>`)
     + (U.status.busy ? `<div class="card center"><div class="spin"></div><p>${esc(U.status.busy)}</p></div>` : "")
+    + (groups ? `<div class="idhead"><span class="muted">Identify: Lampe rechts an- und ausschalten${identOn().length ? ` · <b>${identOn().length} an</b>` : ""}</span><button class="btn" id="dIdOff" ${identOn().length ? "" : "disabled"}>Alle aus</button></div>` : "")
     + (groups || `<div class="card"><p>Noch keine Lampe per RDM gefunden.</p></div>`);
 };
 BIND.devices = (el) => {
   $("#dDisc", el).onclick = async () => { await discoverAndWait(); render(); };
   $$("[data-dev]", el).forEach((b) => (b.onclick = () => { U.dev = b.dataset.dev; go("detail"); }));
+  $$("[data-id]", el).forEach((b) => (b.onclick = async () => { b.disabled = true; await identToggle(b.dataset.id); render(); }));
+  const off = $("#dIdOff", el); if (off) off.onclick = async () => { await identAllOff(); render(); };
 };
 REFRESH.devices = (w) => { if (w !== "status" || U.status.busy) later("devs", render, 300); };
 
@@ -101,7 +104,7 @@ SCREENS.detail = () => {
   const hours = det ? Object.entries(det.hours).map(([k, v]) => mrow(esc(k), `<b>${esc(v)}</b>`)).join("") : "";
   const status = det && det.status.length ? det.status.map((s) => mrow(esc(s.type), `Meldung ${s.status_id}`)).join("") : "";
   return header(esc(d.model || "Lampe"), `<button class="icon" id="lRe" aria-label="Neu einlesen">${ICON.refresh}</button>`) + `
-    <button class="big ${d.identify ? "amber" : "dark"}" id="lId">${d.identify ? "Blinkt – stoppen" : "Blinken lassen"}</button>
+    <button class="big ${d.identify ? "amber" : "dark"}" id="lId">${d.identify ? "Identify ist an – ausschalten" : "Identify einschalten"}</button>
     <div class="card list">
       ${row("Adresse", `<button class="valbtn" id="lAddr">${uNum(d.universe)}.${i.start_address ?? "?"} ✎</button>`)}
       ${row("Kanäle", `${i.footprint ?? "?"}${d.personality_name ? " · " + esc(d.personality_name) : ""}`)}
@@ -122,7 +125,7 @@ async function loadDetail() {
 BIND.detail = (el) => {
   const d = U.devices.find((x) => x.uid === U.dev); if (!d) return;
   $("#lRe", el).onclick = () => { U.det = null; render(); loadDetail(); };
-  $("#lId", el).onclick = async () => { await api("/api/rdm/identify", { uid: d.uid, on: !d.identify }); };
+  $("#lId", el).onclick = async () => { await identToggle(d.uid); render(); };
   $("#lAddr", el).onclick = async () => {
     const a = await askNumber("Startadresse", `${esc(d.model)} · ${d.info?.footprint || 1} Kanäle`, d.info?.start_address, 512); if (!a) return;
     const r = await api("/api/rdm/address", { uid: d.uid, address: a }); vib(r.ok ? "ok" : "err"); toast(r.ok ? `Adresse ${a} gesetzt` : r.error, !r.ok);
@@ -136,7 +139,6 @@ BIND.detail = (el) => {
   }));
 };
 ENTER.detail = loadDetail;
-LEAVE.detail = () => { const d = U.devices.find((x) => x.uid === U.dev); if (d && d.identify) api("/api/rdm/identify", { uid: d.uid, on: false }); };
 REFRESH.detail = (w) => { if (w === "devices") later("det", () => { if (!sheetOpen()) render(); }, 200); };
 
 // ------------------------------------------------------------ DMX-Kanäle

@@ -14,8 +14,13 @@ const manualRun = () => walking() && !U.status.effect.interval;
 function runText() {
   const e = U.status.effect, T = U.test;
   if (!e) return T.by === "line" ? "Alle Lampen eines Ports nach Adresse, aufsteigend – auch Lampen ohne RDM aus dem Plan." : T.by === "block" ? "Schritt für Schritt durch Adressblöcke – für Lampen ohne RDM und ohne Plan." : T.by === "plan" ? "Lampe für Lampe durch die Auswahl, nach FID." : "FID für FID, aufsteigend.";
-  if (e.all_on) return `Leuchten: ${esc(e.title || "alle")}`;
-  const f = e.fixture || {};
+  // ehrlich dazusagen, wenn Lampen nicht über ihre Kanäle laufen
+  const how = e.ident ? (e.ident === e.count ? " · über Identify" : ` · ${e.ident} über Identify`) : "", unk = e.guess ? ` · ${e.guess} mit unbekanntem Typ` : "";
+  if (e.all_on) return `Leuchten: ${esc(e.title || "alle")}${how}${unk}`;
+  const f = e.fixture || {}, one = f.ident ? " · Identify" : f.guess ? (f.all ? " · Typ unbekannt: alle Kanäle voll" : " · Typ unbekannt: nur Kanal 1") : "";
+  return runStep(e, f) + one;
+}
+function runStep(e, f) {
   return `<b>${e.index + 1} von ${e.count}</b> · ${f.fid != null ? "FID " + f.fid + " · " : ""}${f.name && f.fid == null && !/^Adr\./.test(f.name) ? esc(f.name) + " · " : ""}Adr. ${uNum(f.universe)}.${f.address}${f.footprint > 1 ? "–" + (f.address + f.footprint - 1) : ""}${U.test.by === "line" && !f.rdm ? " · ohne RDM" : ""}`;
 }
 // ---- Auswahl im Plan: Lampen antippen oder Rahmen ziehen, dann Chaser oder „Auswahl an“
@@ -86,7 +91,11 @@ SCREENS.test = () => {
   if (byPlan) src = `<div id="tPlan" class="tplan"></div>
     <div class="tsel"><span id="tSelN">${selText()}</span><button class="btn ${TP.rect ? "on" : ""}" id="tRect" aria-pressed="${TP.rect ? "true" : "false"}">${VICON.frame}<span>Rahmen</span></button><button class="btn" id="tSelAll">Alle</button><button class="btn" id="tSelNone" ${VW.lit.size ? "" : "disabled"}>Keine</button></div>`;
   // Im Plan stehen Start und An/Aus direkt unter der Zeichnung, damit man sie beim Bedienen sieht; Farbe und Tempo darunter
-  const look = `${T.by === "block" ? `<p class="muted small">Setzt alle Kanäle eines Blocks auf voll. Bei Lampen mit Strobe-Kanal lieber „Nach Strang“ mit Plan nehmen.</p>` : lightRow()}
+  // Licht über DMX (Farbe, Pulsieren, Bewegung) oder über RDM-Identify – das geht bei jeder RDM-Lampe, egal welcher Modus
+  const rdm = liveDevs().length > 0; if (!rdm) T.via = "dmx";
+  const viaSeg = rdm && T.by !== "block" ? `<div class="label">Licht über</div><div class="seg plain"><button data-via="dmx" class="${T.via !== "identify" ? "sel" : ""}">DMX</button><button data-via="identify" class="${T.via === "identify" ? "sel" : ""}">Identify (RDM)</button></div>` : "";
+  const look = `${T.by === "block" ? `<p class="muted small">Setzt alle Kanäle eines Blocks auf voll. Bei Lampen mit Strobe-Kanal lieber „Nach Strang“ mit Plan nehmen.</p>`
+    : viaSeg + (T.via === "identify" ? `<p class="muted small">Die Lampe zeigt selbst, dass sie gemeint ist. Geht mit jeder RDM-Lampe, egal in welchem Modus. Farbe und Bewegung gelten dabei nicht; Lampen ohne RDM laufen weiter über DMX.</p>` : lightRow())}
     <div class="label">Tempo</div>
     <div class="seg plain">${SPEEDS.map(([n, s]) => `<button data-s="${s}" class="${T.speed === s ? "sel" : ""}">${n}</button>`).join("")}</div>`;
   const run_ = `${run && manualRun() ? `<div class="two tall"><button class="big dark" id="tPrev">${ICON.back} vorige</button><button class="big blue" id="tNext">nächste ${ICON.next}</button></div>` : ""}
@@ -114,8 +123,11 @@ function testParams() {
 async function testStart(allOn, quiet) {
   const p = testParams(), T = U.test;
   if (!p) { if (quiet) return; vib("err"); return toast(T.by === "plan" ? "Erst im Plan Lampen antippen oder einen Rahmen ziehen" : T.by === "fid" ? "Ohne Plan: „Nach Strang“ oder „Nach Adresse“ nehmen" : "Kein Port – ist der Node verbunden?", true); }
-  const r = await api("/api/simple/walk", { ...p, ...(T.by === "block" ? {} : lightParams()), interval: allOn ? 0 : T.speed, all_on: allOn, keep: !!quiet });
-  if (T.by !== "block") moveHint(r);
+  const ident = T.by !== "block" && T.via === "identify";
+  const r = await api("/api/simple/walk", { ...p, ...(T.by === "block" ? {} : ident ? { via: "identify" } : lightParams()), interval: allOn ? 0 : T.speed, all_on: allOn, keep: !!quiet });
+  if (T.by !== "block" && !ident) moveHint(r);
+  // Lampen, deren Kanäle die App nicht kennt: einmal sagen, wie sie trotzdem laufen
+  if (r && r.ok !== false && !ident && !quiet) { if (r.ident) toast(`${r.ident === r.count ? "Kanäle unbekannt" : r.ident + " Lampen mit unbekannten Kanälen"} – läuft über Identify`); else if (r.guess) toast(`${r.guess} ${r.guess === 1 ? "Lampe" : "Lampen"} mit unbekanntem Typ – ohne RDM nur geraten`, true); }
   if (r.ok === false) { vib("err"); toast(r.error, true); }
 }
 async function testStep(d) { if (!manualRun()) return; await api("/api/simple/step", { delta: d }); }
@@ -125,6 +137,7 @@ BIND.test = (el) => {
   $$("[data-port]", el).forEach((b) => (b.onclick = () => { testParams(); T.port = +b.dataset.port; render(); if (walking()) testStart(false); }));
   $$("[data-bs]", el).forEach((b) => (b.onclick = () => { testParams(); T.bSize = +b.dataset.bs; render(); }));
   $$("[data-c]", el).forEach((b) => (b.onclick = () => { light().color = b.dataset.c; savePref(); testLight(); }));
+  $$("[data-via]", el).forEach((b) => (b.onclick = () => { testParams(); T.via = b.dataset.via; render(); const e = U.status.effect; if (e && e.kind === "walk") testStart(!!e.all_on, true); }));
   const more = () => lightSheet(testLight, () => !!U.status.effect);
   const m1 = $("#tMore", el); if (m1) m1.onclick = more;
   const m2 = $("#tMore2", el); if (m2) m2.onclick = more;

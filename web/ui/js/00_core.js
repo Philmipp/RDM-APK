@@ -37,7 +37,7 @@ function savePref() { try { localStorage.setItem("rdm.ui", JSON.stringify(PREF))
 const U = {
   screen: "home", stack: [], status: {}, nodes: [], devices: [], patch: { fixtures: [] }, log: [], check: null, checking: false,
   types: null, model: null, pos: {}, num: "", pick: null, entry: "plan", pendingMode: null, nextAddr: {}, located: null,
-  test: { by: null, port: 0, speed: 0.6, from: "", to: "", bFrom: "1", bTo: "512", bSize: 2 }, lines: [], vis: null, more: false,
+  test: { by: null, via: "dmx", port: 0, speed: 0.6, from: "", to: "", bFrom: "1", bTo: "512", bSize: 2 }, lines: [], vis: null, more: false,
   autoDisc: false, started: Date.now(), dev: null, dmx: { u: 0, ch: 1 }, upd: { state: "none" },
 };
 
@@ -225,6 +225,15 @@ function refresh(what) {
 const header = (title, right = "") => `<div class="head"><button class="icon" data-back aria-label="Zurück">${ICON.back}</button><h1>${title}</h1>${right}</div>`;
 
 // Leiste unten, wenn Lampen leuchten (aus jedem Bildschirm abschaltbar)
+// Identify einer Lampe an/aus – bleibt, bis man es wieder ausschaltet (oder „Alle aus“)
+const identOn = () => U.devices.filter((d) => d.identify && !d.missing);
+async function identToggle(uid, on) {
+  const d = U.devices.find((x) => x.uid === uid); if (on == null) on = !(d && d.identify);
+  const r = await api("/api/rdm/identify", { uid, on });
+  if (r && r.ok === false) { vib("err"); toast(r.error || "Die Lampe antwortet nicht auf Identify", true); return false; }
+  if (d) d.identify = on; vib("tick"); return true;
+}
+async function identAllOff() { await api("/api/rdm/identify_all_off", {}); U.devices.forEach((d) => (d.identify = false)); toast("Identify bei allen Lampen aus"); }
 function litBar() {
   const e = U.status.effect, el = $("#litbar"); if (!el) return;
   if (!e || ["test", "visual"].includes(U.screen) || planFullOpen()) { el.classList.add("hidden"); return; }

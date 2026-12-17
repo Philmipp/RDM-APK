@@ -15,4 +15,4 @@ function mount() {
   render();
 }
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount); else mount();
-window.__ui = { U, go, render, back, PREF, applyTheme, PV, PlanView, protocolPdf, problems, savePref, VW, TP, openViewer };
+window.__ui = { U, go, render, back, PREF, applyTheme, PV, PlanView, protocolPdf, problems, savePref, VW, TP, openViewer, fixtureSheet };

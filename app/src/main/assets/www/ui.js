@@ -40,7 +40,7 @@ function savePref() { try { localStorage.setItem("rdm.ui", JSON.stringify(PREF))
 const U = {
   screen: "home", stack: [], status: {}, nodes: [], devices: [], patch: { fixtures: [] }, log: [], check: null, checking: false,
   types: null, model: null, pos: {}, num: "", pick: null, entry: "plan", pendingMode: null, nextAddr: {}, located: null,
-  test: { by: null, port: 0, speed: 0.6, from: "", to: "", bFrom: "1", bTo: "512", bSize: 2 }, lines: [], vis: null, more: false,
+  test: { by: null, via: "dmx", port: 0, speed: 0.6, from: "", to: "", bFrom: "1", bTo: "512", bSize: 2 }, lines: [], vis: null, more: false,
   autoDisc: false, started: Date.now(), dev: null, dmx: { u: 0, ch: 1 }, upd: { state: "none" },
 };
 
@@ -228,6 +228,15 @@ function refresh(what) {
 const header = (title, right = "") => `<div class="head"><button class="icon" data-back aria-label="Zurück">${ICON.back}</button><h1>${title}</h1>${right}</div>`;
 
 // Leiste unten, wenn Lampen leuchten (aus jedem Bildschirm abschaltbar)
+// Identify einer Lampe an/aus – bleibt, bis man es wieder ausschaltet (oder „Alle aus“)
+const identOn = () => U.devices.filter((d) => d.identify && !d.missing);
+async function identToggle(uid, on) {
+  const d = U.devices.find((x) => x.uid === uid); if (on == null) on = !(d && d.identify);
+  const r = await api("/api/rdm/identify", { uid, on });
+  if (r && r.ok === false) { vib("err"); toast(r.error || "Die Lampe antwortet nicht auf Identify", true); return false; }
+  if (d) d.identify = on; vib("tick"); return true;
+}
+async function identAllOff() { await api("/api/rdm/identify_all_off", {}); U.devices.forEach((d) => (d.identify = false)); toast("Identify bei allen Lampen aus"); }
 function litBar() {
   const e = U.status.effect, el = $("#litbar"); if (!el) return;
   if (!e || ["test", "visual"].includes(U.screen) || planFullOpen()) { el.classList.add("hidden"); return; }
@@ -1356,6 +1365,7 @@ function statusRows() {
     + row("stNode", realNodes().length ? "ok" : "bad", "Node", nodeText())
     + (sacnOn() ? row("stSacn", "ok", "sACN", `sendet · ${(U.settings || {}).sacn_targets ? "feste Adressen" : "Multicast"}`) : "")
     + row("stLamps", busy ? "warn" : live.length ? "ok" : "bad", "Lampen", busy ? esc(busy) : `${live.length} per RDM`, `<button class="mini" id="sDisc" aria-label="Lampen neu suchen">${ICON.refresh}</button>`)
+    + (identOn().length ? row("stIdent", "warn", "Identify", `an bei ${identOn().length} ${identOn().length === 1 ? "Lampe" : "Lampen"}`, `<button class="mini txt" id="sIdOff">Alle aus</button>`) : "")
     + row("stPlan", hasPlan() ? "ok" : "off", "Plan", hasPlan() ? `${esc(planName())} · ${U.patch.fixtures.length}` : canView() ? `${esc(planName())} · nur ansehen` : "kein Plan");
 }
 function foreignWarn() {
@@ -1388,6 +1398,8 @@ function bindStatus(el) {
   const w = $("#stWifi", el); if (w) w.onclick = () => go("conn");
   const n = $("#stNode", el); if (n) n.onclick = () => go("conn");
   const l = $("#stLamps", el); if (l) l.onclick = () => go("devices");
+  const si = $("#stIdent", el); if (si) si.onclick = () => go("devices");
+  const so = $("#sIdOff", el); if (so) so.onclick = async () => { await identAllOff(); refresh("status"); };
   const p = $("#stPlan", el); if (p) p.onclick = planSheet;
 }
 BIND.home = (el) => {
@@ -1396,7 +1408,7 @@ BIND.home = (el) => {
   const sv = $("#sView", el); if (sv) sv.onclick = openViewer;
 };
 REFRESH.home = (what) => {
-  if (what === "status") { const c = $("#sStatus"); if (c) { c.innerHTML = statusRows(); bindStatus(c); } return; }
+  if (what === "status" || what === "devices") { const c = $("#sStatus"); if (c) { c.innerHTML = statusRows(); bindStatus(c); } return; }
   later("home", render, 150);
 };
 setTimeout(() => { if (U.screen === "home" && !realNodes().length) render(); }, 6500);
@@ -1587,6 +1599,7 @@ function fixtureSheet(id) {
   if (!r) return;
   const devUid = r.uid || (r.fix && r.fix.uid) || null;
   const col = statusColor(r.status), canLocate = !!(r.uid && U.devices.find((d) => d.uid === r.uid && !d.missing));
+  const idUid = r.uid, idOn = () => !!(U.devices.find((d) => d.uid === idUid) || {}).identify;
   sheet(`<h2>FID ${r.fid ?? "–"} <span class="muted">· ${esc(r.model)}</span></h2>
     <div class="card list"><div class="srow"><span class="slabel">Zustand</span><span class="sval left"><i class="sdot" style="background:${col}"></i>${ST_TXT[r.status] || r.status}</span></div>
       <div class="srow"><span class="slabel">Plan</span><span class="sval left">${at(r.universe, r.address)} · ${r.footprint || "?"}ch${r.mode ? " · " + esc(r.mode) : ""}</span></div>
@@ -1595,9 +1608,10 @@ function fixtureSheet(id) {
     ${r.msg ? `<p class="muted">${esc(r.msg)}</p>` : ""}
     ${r.fix ? `<button class="big amber" id="fFix">Richtig setzen</button>` : ""}
     ${devUid ? `<button class="btn wide" id="fFid">Das ist eine andere FID …</button>` : ""}
-    <div class="two"><button class="btn" id="fLit">${ICON.bulb} Anleuchten</button>${canLocate ? `<button class="btn" id="fLoc">Blinken</button>` : `<button class="btn" id="fOk">${r.status === "visual_ok" ? "Haken entfernen" : "Als OK abhaken"}</button>`}</div>`, (b) => {
+    <div class="two"><button class="btn" id="fLit">${ICON.bulb} Anleuchten</button>${canLocate ? `<button class="btn ${idOn() ? "on" : ""}" id="fLoc" aria-pressed="${idOn() ? "true" : "false"}">${idOn() ? "Identify: an" : "Identify: aus"}</button>` : `<button class="btn" id="fOk">${r.status === "visual_ok" ? "Haken entfernen" : "Als OK abhaken"}</button>`}</div>`, (b) => {
     $("#fLit", b).onclick = () => { lightIds([r.id], `FID ${r.fid} leuchtet`); closeSheet(); };
-    const loc = $("#fLoc", b); if (loc) loc.onclick = async () => { await api("/api/check/locate", { id: r.id, uid: r.uid }); toast(`FID ${r.fid} blinkt`); };
+    const loc = $("#fLoc", b); if (loc) loc.onclick = async () => { loc.disabled = true; await identToggle(idUid); loc.disabled = false;
+      loc.classList.toggle("on", idOn()); loc.setAttribute("aria-pressed", idOn() ? "true" : "false"); loc.textContent = idOn() ? "Identify: an" : "Identify: aus"; };
     const okb = $("#fOk", b); if (okb) okb.onclick = async () => { await api("/api/check/mark", { id: r.id, check: r.status === "visual_ok" ? null : "ok" }); vib("ok"); closeSheet(); reloadCheck(); };
     const ff = $("#fFid", b); if (ff) ff.onclick = async () => {
       // Lampe gehört zu einer anderen FID: Adresse, Modus und Label dieser FID setzen und die Lampe ihr zuordnen
@@ -1611,7 +1625,7 @@ function fixtureSheet(id) {
       closeSheet(); reloadCheck();
     };
     const fx = $("#fFix", b); if (fx) fx.onclick = async () => { fx.disabled = true; fx.textContent = "wird gesetzt …"; const res = await api("/api/check/fix", { id: r.id, uid: r.fix.uid }); vib(res.ok ? "ok" : "err"); toast(res.ok ? "Gesetzt" : res.error || "Fehler", !res.ok); closeSheet(); reloadCheck(); };
-  }, () => { if (r.uid) api("/api/check/locate", { id: r.id, uid: r.uid, on: false }); });
+  });      // Identify bleibt so, wie man es geschaltet hat – auf der Startseite steht, wo es noch an ist
 }
 
 // ------------------------------------------------------------ Sichtprüfung der Lampen ohne RDM (Lauter = Ja, Leiser = Nein)
@@ -1667,11 +1681,18 @@ async function loadTypes(refresh = false) {
 }
 const curType = () => (U.types || []).find((t) => t.model === U.model);
 const curLamp = () => { const t = curType(); if (!t || !t.lamps.length) return null; const i = Math.min(U.pos[t.model] || 0, t.lamps.length - 1); return t.lamps[i]; };
+// Die Lampe, die gerade dran ist, zeigt sich per Identify. Mit dem Schalter in der Karte lässt sich das abstellen (U.identOff) –
+// dann bleibt es auch bei den nächsten Lampen aus, bis man es wieder einschaltet.
 async function locate() {
   const l = curLamp(); if (!l || U.located === l.uid) return;
   const prev = U.located; U.located = l.uid;
   if (prev) await api("/api/rdm/identify", { uid: prev, on: false });
-  await api("/api/rdm/identify", { uid: l.uid, on: true });
+  if (!U.identOff) await api("/api/rdm/identify", { uid: l.uid, on: true });
+}
+async function addrIdent() {
+  const l = curLamp(); if (!l) return;
+  U.identOff = !U.identOff; await identToggle(l.uid, !U.identOff);
+  if (U.screen === "addr") render(); if (PF) planFullUpdate();
 }
 function modeLabel(t, p) {
   const m = t.modes.find((x) => x.personality === +p); if (!m) return `Modus ${p}`;
@@ -1704,8 +1725,9 @@ function addrCount() {
 }
 function lampCard(t, l, i) {
   return `<div class="card lamp"><button class="nav" data-nav="-1" aria-label="Vorige Lampe dieses Typs">${ICON.back}</button>
-    <div class="lampinfo"><span class="kicker">BLINKT · ${i + 1} VON ${t.count}</span><span class="lname">${esc(t.model)}</span>
-      <span class="muted">${l.fid != null ? "FID " + l.fid + " · " : ""}${uNum(l.universe)}.${l.address} · ${l.footprint || 1}ch${l.label && l.fid == null ? " · " + esc(l.label) : ""}</span></div>
+    <div class="lampinfo"><span class="kicker">${U.identOff ? "IDENTIFY AUS" : "BLINKT"} · ${i + 1} VON ${t.count}</span><span class="lname">${esc(t.model)}</span>
+      <span class="muted">${l.fid != null ? "FID " + l.fid + " · " : ""}${uNum(l.universe)}.${l.address} · ${l.footprint || 1}ch${l.label && l.fid == null ? " · " + esc(l.label) : ""}</span>
+      <button class="idbtn inline ${U.identOff ? "" : "on"}" id="aIdent" aria-pressed="${U.identOff ? "false" : "true"}" aria-label="Identify ${U.identOff ? "einschalten" : "ausschalten"}">${ICON.bulb}<span>Identify: ${U.identOff ? "aus" : "an"}</span></button></div>
     <button class="nav" data-nav="1" aria-label="Nächste Lampe dieses Typs">${ICON.next}</button></div>`;
 }
 SCREENS.addr = () => {
@@ -1768,6 +1790,7 @@ BIND.addr = (el) => {
   };
   const mc = $("#mCancel", el); if (mc) mc.onclick = () => { U.pendingMode = null; U.modeOpen = false; render(); };
   $$("[data-nav]", el).forEach((b) => (b.onclick = () => addrMove(+b.dataset.nav)));
+  const ai = $("#aIdent", el); if (ai) ai.onclick = addrIdent;
   $$("[data-k]", el).forEach((b) => (b.onclick = () => addrKey(b.dataset.k)));
   const cv = $("#pvAddr", el);
   if (cv) {
@@ -1784,7 +1807,7 @@ function addrFull() {
     footer: () => { const t = curType(), l = curLamp(); if (!t || !l) return "";
       return `${lampCard(t, l, U.pos[t.model] || 0)}<div class="card pick">${pickLine()}</div>
         <button class="big amber" id="fOk" ${pickedFixture() ? "" : "disabled"}>${pickedFixture() ? `FID ${pickedFixture().fid ?? ""} übernehmen` : "Übernehmen"}</button>`; },
-    bindFooter: (f) => { $$("[data-nav]", f).forEach((b) => (b.onclick = () => addrMove(+b.dataset.nav))); const o = $("#fOk", f); if (o) o.onclick = () => addrKey("OK"); },
+    bindFooter: (f) => { $$("[data-nav]", f).forEach((b) => (b.onclick = () => addrMove(+b.dataset.nav))); const ai = $("#aIdent", f); if (ai) ai.onclick = addrIdent; const o = $("#fOk", f); if (o) o.onclick = () => addrKey("OK"); },
     onClose: () => render() });
 }
 ENTER.addr = () => { U.modeOpen = false; U.entry = hasPos() ? (U.entry || "plan") : "keys"; loadTypes(); };
@@ -1847,8 +1870,13 @@ const manualRun = () => walking() && !U.status.effect.interval;
 function runText() {
   const e = U.status.effect, T = U.test;
   if (!e) return T.by === "line" ? "Alle Lampen eines Ports nach Adresse, aufsteigend – auch Lampen ohne RDM aus dem Plan." : T.by === "block" ? "Schritt für Schritt durch Adressblöcke – für Lampen ohne RDM und ohne Plan." : T.by === "plan" ? "Lampe für Lampe durch die Auswahl, nach FID." : "FID für FID, aufsteigend.";
-  if (e.all_on) return `Leuchten: ${esc(e.title || "alle")}`;
-  const f = e.fixture || {};
+  // ehrlich dazusagen, wenn Lampen nicht über ihre Kanäle laufen
+  const how = e.ident ? (e.ident === e.count ? " · über Identify" : ` · ${e.ident} über Identify`) : "", unk = e.guess ? ` · ${e.guess} mit unbekanntem Typ` : "";
+  if (e.all_on) return `Leuchten: ${esc(e.title || "alle")}${how}${unk}`;
+  const f = e.fixture || {}, one = f.ident ? " · Identify" : f.guess ? (f.all ? " · Typ unbekannt: alle Kanäle voll" : " · Typ unbekannt: nur Kanal 1") : "";
+  return runStep(e, f) + one;
+}
+function runStep(e, f) {
   return `<b>${e.index + 1} von ${e.count}</b> · ${f.fid != null ? "FID " + f.fid + " · " : ""}${f.name && f.fid == null && !/^Adr\./.test(f.name) ? esc(f.name) + " · " : ""}Adr. ${uNum(f.universe)}.${f.address}${f.footprint > 1 ? "–" + (f.address + f.footprint - 1) : ""}${U.test.by === "line" && !f.rdm ? " · ohne RDM" : ""}`;
 }
 // ---- Auswahl im Plan: Lampen antippen oder Rahmen ziehen, dann Chaser oder „Auswahl an“
@@ -1919,7 +1947,11 @@ SCREENS.test = () => {
   if (byPlan) src = `<div id="tPlan" class="tplan"></div>
     <div class="tsel"><span id="tSelN">${selText()}</span><button class="btn ${TP.rect ? "on" : ""}" id="tRect" aria-pressed="${TP.rect ? "true" : "false"}">${VICON.frame}<span>Rahmen</span></button><button class="btn" id="tSelAll">Alle</button><button class="btn" id="tSelNone" ${VW.lit.size ? "" : "disabled"}>Keine</button></div>`;
   // Im Plan stehen Start und An/Aus direkt unter der Zeichnung, damit man sie beim Bedienen sieht; Farbe und Tempo darunter
-  const look = `${T.by === "block" ? `<p class="muted small">Setzt alle Kanäle eines Blocks auf voll. Bei Lampen mit Strobe-Kanal lieber „Nach Strang“ mit Plan nehmen.</p>` : lightRow()}
+  // Licht über DMX (Farbe, Pulsieren, Bewegung) oder über RDM-Identify – das geht bei jeder RDM-Lampe, egal welcher Modus
+  const rdm = liveDevs().length > 0; if (!rdm) T.via = "dmx";
+  const viaSeg = rdm && T.by !== "block" ? `<div class="label">Licht über</div><div class="seg plain"><button data-via="dmx" class="${T.via !== "identify" ? "sel" : ""}">DMX</button><button data-via="identify" class="${T.via === "identify" ? "sel" : ""}">Identify (RDM)</button></div>` : "";
+  const look = `${T.by === "block" ? `<p class="muted small">Setzt alle Kanäle eines Blocks auf voll. Bei Lampen mit Strobe-Kanal lieber „Nach Strang“ mit Plan nehmen.</p>`
+    : viaSeg + (T.via === "identify" ? `<p class="muted small">Die Lampe zeigt selbst, dass sie gemeint ist. Geht mit jeder RDM-Lampe, egal in welchem Modus. Farbe und Bewegung gelten dabei nicht; Lampen ohne RDM laufen weiter über DMX.</p>` : lightRow())}
     <div class="label">Tempo</div>
     <div class="seg plain">${SPEEDS.map(([n, s]) => `<button data-s="${s}" class="${T.speed === s ? "sel" : ""}">${n}</button>`).join("")}</div>`;
   const run_ = `${run && manualRun() ? `<div class="two tall"><button class="big dark" id="tPrev">${ICON.back} vorige</button><button class="big blue" id="tNext">nächste ${ICON.next}</button></div>` : ""}
@@ -1947,8 +1979,11 @@ function testParams() {
 async function testStart(allOn, quiet) {
   const p = testParams(), T = U.test;
   if (!p) { if (quiet) return; vib("err"); return toast(T.by === "plan" ? "Erst im Plan Lampen antippen oder einen Rahmen ziehen" : T.by === "fid" ? "Ohne Plan: „Nach Strang“ oder „Nach Adresse“ nehmen" : "Kein Port – ist der Node verbunden?", true); }
-  const r = await api("/api/simple/walk", { ...p, ...(T.by === "block" ? {} : lightParams()), interval: allOn ? 0 : T.speed, all_on: allOn, keep: !!quiet });
-  if (T.by !== "block") moveHint(r);
+  const ident = T.by !== "block" && T.via === "identify";
+  const r = await api("/api/simple/walk", { ...p, ...(T.by === "block" ? {} : ident ? { via: "identify" } : lightParams()), interval: allOn ? 0 : T.speed, all_on: allOn, keep: !!quiet });
+  if (T.by !== "block" && !ident) moveHint(r);
+  // Lampen, deren Kanäle die App nicht kennt: einmal sagen, wie sie trotzdem laufen
+  if (r && r.ok !== false && !ident && !quiet) { if (r.ident) toast(`${r.ident === r.count ? "Kanäle unbekannt" : r.ident + " Lampen mit unbekannten Kanälen"} – läuft über Identify`); else if (r.guess) toast(`${r.guess} ${r.guess === 1 ? "Lampe" : "Lampen"} mit unbekanntem Typ – ohne RDM nur geraten`, true); }
   if (r.ok === false) { vib("err"); toast(r.error, true); }
 }
 async function testStep(d) { if (!manualRun()) return; await api("/api/simple/step", { delta: d }); }
@@ -1958,6 +1993,7 @@ BIND.test = (el) => {
   $$("[data-port]", el).forEach((b) => (b.onclick = () => { testParams(); T.port = +b.dataset.port; render(); if (walking()) testStart(false); }));
   $$("[data-bs]", el).forEach((b) => (b.onclick = () => { testParams(); T.bSize = +b.dataset.bs; render(); }));
   $$("[data-c]", el).forEach((b) => (b.onclick = () => { light().color = b.dataset.c; savePref(); testLight(); }));
+  $$("[data-via]", el).forEach((b) => (b.onclick = () => { testParams(); T.via = b.dataset.via; render(); const e = U.status.effect; if (e && e.kind === "walk") testStart(!!e.all_on, true); }));
   const more = () => lightSheet(testLight, () => !!U.status.effect);
   const m1 = $("#tMore", el); if (m1) m1.onclick = more;
   const m2 = $("#tMore2", el); if (m2) m2.onclick = more;
@@ -2066,17 +2102,20 @@ SCREENS.devices = () => {
   const groups = Object.keys(g).sort((a, b) => g[b].length - g[a].length).map((m) => {
     const l = g[m].sort((a, b) => a.universe - b.universe || (a.info?.start_address || 0) - (b.info?.start_address || 0));
     return `<h3>${esc(m)} <span class="muted">· ${l.length}</span></h3><div class="card dlist">${l.map((d) => { const fid = fidOf(d);
-      return `<button class="drow ${d.missing ? "gone" : ""}" data-dev="${esc(d.uid)}"><span class="dfid ${fid != null ? "" : "nofid"}">${fid != null ? esc(fid) : ICON.lamp}</span>
-        <span class="dmain"><b>${d.info ? `${uNum(d.universe)}.${d.info.start_address}` : "?"}</b><small>${d.missing ? "antwortet nicht" : `${d.info?.footprint || "?"}ch${d.personality_name ? " · " + esc(d.personality_name) : ""}${d.label ? " · " + esc(d.label) : ""}`}</small></span>
-        ${d.identify ? '<span class="tag warn">blinkt</span>' : ""}${ICON.next}</button>`; }).join("")}</div>`;
+      return `<div class="drow ${d.missing ? "gone" : ""}"><button class="dgo" data-dev="${esc(d.uid)}"><span class="dfid ${fid != null ? "" : "nofid"}">${fid != null ? esc(fid) : ICON.lamp}</span>
+        <span class="dmain"><b>${d.info ? `${uNum(d.universe)}.${d.info.start_address}` : "?"}</b><small>${d.missing ? "antwortet nicht" : `${d.info?.footprint || "?"}ch${d.personality_name ? " · " + esc(d.personality_name) : ""}${d.label ? " · " + esc(d.label) : ""}`}</small></span>${ICON.next}</button>
+        ${d.missing ? "" : `<button class="idbtn ${d.identify ? "on" : ""}" data-id="${esc(d.uid)}" aria-pressed="${d.identify ? "true" : "false"}" aria-label="Identify ${d.identify ? "ausschalten" : "einschalten"}">${ICON.bulb}<span>${d.identify ? "an" : "aus"}</span></button>`}</div>`; }).join("")}</div>`;
   }).join("");
   return header("Lampen", `<button class="icon" id="dDisc" aria-label="Neu suchen">${ICON.refresh}</button>`)
     + (U.status.busy ? `<div class="card center"><div class="spin"></div><p>${esc(U.status.busy)}</p></div>` : "")
+    + (groups ? `<div class="idhead"><span class="muted">Identify: Lampe rechts an- und ausschalten${identOn().length ? ` · <b>${identOn().length} an</b>` : ""}</span><button class="btn" id="dIdOff" ${identOn().length ? "" : "disabled"}>Alle aus</button></div>` : "")
     + (groups || `<div class="card"><p>Noch keine Lampe per RDM gefunden.</p></div>`);
 };
 BIND.devices = (el) => {
   $("#dDisc", el).onclick = async () => { await discoverAndWait(); render(); };
   $$("[data-dev]", el).forEach((b) => (b.onclick = () => { U.dev = b.dataset.dev; go("detail"); }));
+  $$("[data-id]", el).forEach((b) => (b.onclick = async () => { b.disabled = true; await identToggle(b.dataset.id); render(); }));
+  const off = $("#dIdOff", el); if (off) off.onclick = async () => { await identAllOff(); render(); };
 };
 REFRESH.devices = (w) => { if (w !== "status" || U.status.busy) later("devs", render, 300); };
 
@@ -2091,7 +2130,7 @@ SCREENS.detail = () => {
   const hours = det ? Object.entries(det.hours).map(([k, v]) => mrow(esc(k), `<b>${esc(v)}</b>`)).join("") : "";
   const status = det && det.status.length ? det.status.map((s) => mrow(esc(s.type), `Meldung ${s.status_id}`)).join("") : "";
   return header(esc(d.model || "Lampe"), `<button class="icon" id="lRe" aria-label="Neu einlesen">${ICON.refresh}</button>`) + `
-    <button class="big ${d.identify ? "amber" : "dark"}" id="lId">${d.identify ? "Blinkt – stoppen" : "Blinken lassen"}</button>
+    <button class="big ${d.identify ? "amber" : "dark"}" id="lId">${d.identify ? "Identify ist an – ausschalten" : "Identify einschalten"}</button>
     <div class="card list">
       ${row("Adresse", `<button class="valbtn" id="lAddr">${uNum(d.universe)}.${i.start_address ?? "?"} ✎</button>`)}
       ${row("Kanäle", `${i.footprint ?? "?"}${d.personality_name ? " · " + esc(d.personality_name) : ""}`)}
@@ -2112,7 +2151,7 @@ async function loadDetail() {
 BIND.detail = (el) => {
   const d = U.devices.find((x) => x.uid === U.dev); if (!d) return;
   $("#lRe", el).onclick = () => { U.det = null; render(); loadDetail(); };
-  $("#lId", el).onclick = async () => { await api("/api/rdm/identify", { uid: d.uid, on: !d.identify }); };
+  $("#lId", el).onclick = async () => { await identToggle(d.uid); render(); };
   $("#lAddr", el).onclick = async () => {
     const a = await askNumber("Startadresse", `${esc(d.model)} · ${d.info?.footprint || 1} Kanäle`, d.info?.start_address, 512); if (!a) return;
     const r = await api("/api/rdm/address", { uid: d.uid, address: a }); vib(r.ok ? "ok" : "err"); toast(r.ok ? `Adresse ${a} gesetzt` : r.error, !r.ok);
@@ -2126,7 +2165,6 @@ BIND.detail = (el) => {
   }));
 };
 ENTER.detail = loadDetail;
-LEAVE.detail = () => { const d = U.devices.find((x) => x.uid === U.dev); if (d && d.identify) api("/api/rdm/identify", { uid: d.uid, on: false }); };
 REFRESH.detail = (w) => { if (w === "devices") later("det", () => { if (!sheetOpen()) render(); }, 200); };
 
 // ------------------------------------------------------------ DMX-Kanäle
@@ -2547,6 +2585,6 @@ function mount() {
   render();
 }
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mount); else mount();
-window.__ui = { U, go, render, back, PREF, applyTheme, PV, PlanView, protocolPdf, problems, savePref, VW, TP, openViewer };
+window.__ui = { U, go, render, back, PREF, applyTheme, PV, PlanView, protocolPdf, problems, savePref, VW, TP, openViewer, fixtureSheet };
 
 })();

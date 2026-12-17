@@ -13,6 +13,7 @@ function statusRows() {
     + row("stNode", realNodes().length ? "ok" : "bad", "Node", nodeText())
     + (sacnOn() ? row("stSacn", "ok", "sACN", `sendet · ${(U.settings || {}).sacn_targets ? "feste Adressen" : "Multicast"}`) : "")
     + row("stLamps", busy ? "warn" : live.length ? "ok" : "bad", "Lampen", busy ? esc(busy) : `${live.length} per RDM`, `<button class="mini" id="sDisc" aria-label="Lampen neu suchen">${ICON.refresh}</button>`)
+    + (identOn().length ? row("stIdent", "warn", "Identify", `an bei ${identOn().length} ${identOn().length === 1 ? "Lampe" : "Lampen"}`, `<button class="mini txt" id="sIdOff">Alle aus</button>`) : "")
     + row("stPlan", hasPlan() ? "ok" : "off", "Plan", hasPlan() ? `${esc(planName())} · ${U.patch.fixtures.length}` : canView() ? `${esc(planName())} · nur ansehen` : "kein Plan");
 }
 function foreignWarn() {
@@ -45,6 +46,8 @@ function bindStatus(el) {
   const w = $("#stWifi", el); if (w) w.onclick = () => go("conn");
   const n = $("#stNode", el); if (n) n.onclick = () => go("conn");
   const l = $("#stLamps", el); if (l) l.onclick = () => go("devices");
+  const si = $("#stIdent", el); if (si) si.onclick = () => go("devices");
+  const so = $("#sIdOff", el); if (so) so.onclick = async () => { await identAllOff(); refresh("status"); };
   const p = $("#stPlan", el); if (p) p.onclick = planSheet;
 }
 BIND.home = (el) => {
@@ -53,7 +56,7 @@ BIND.home = (el) => {
   const sv = $("#sView", el); if (sv) sv.onclick = openViewer;
 };
 REFRESH.home = (what) => {
-  if (what === "status") { const c = $("#sStatus"); if (c) { c.innerHTML = statusRows(); bindStatus(c); } return; }
+  if (what === "status" || what === "devices") { const c = $("#sStatus"); if (c) { c.innerHTML = statusRows(); bindStatus(c); } return; }
   later("home", render, 150);
 };
 setTimeout(() => { if (U.screen === "home" && !realNodes().length) render(); }, 6500);
