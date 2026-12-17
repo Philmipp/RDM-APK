@@ -70,36 +70,79 @@ BIND.stock = (el) => {
 // Für Lampen, die die App nicht kennt (kein GDTF, die Lampe meldet per RDM keine Kanäle): danach gehen Farbe, Pulsieren und Bewegung.
 const ROLES = [["", "– nichts"], ["intensity", "Dimmer"], ["red", "Rot"], ["green", "Grün"], ["blue", "Blau"], ["white", "Weiß"], ["pan", "Pan"], ["tilt", "Tilt"], ["full", "Immer voll"]];
 const ROLE_SETS = [["Dimmer R G B W", ["intensity", "red", "green", "blue", "white"]], ["R G B W", ["red", "green", "blue", "white"]], ["Dimmer R G B", ["intensity", "red", "green", "blue"]], ["R G B", ["red", "green", "blue"]], ["nur Dimmer", ["intensity"]]];
-const CH_SRC = { hand: "von Hand festgelegt", gdtf: "aus dem GDTF im MVR", lib: "aus der Bibliothek", rdm: "von der Lampe gemeldet (RDM)", simple: "einfache Lampe, alle Kanäle", none: "unbekannt" };
+const CH_SRC = { hand: "von Hand festgelegt", prof: "aus der Bibliothek zugeordnet", gdtf: "aus dem GDTF im MVR", lib: "aus der Bibliothek", rdm: "von der Lampe gemeldet (RDM)", simple: "einfache Lampe, alle Kanäle", none: "unbekannt" };
 const chLabel = (t) => (t.mode && t.mode.toLowerCase().includes(t.footprint + "ch") ? esc(t.mode) : `${t.footprint}ch${t.mode ? " · " + esc(t.mode) : ""}`);
+const chSrcText = (t) => (t.source === "prof" && t.profile ? `${esc(t.profile.name)} · ${esc(t.profile.mode)}` : CH_SRC[t.source] || t.source);
+// Ein Blatt, zwei Wege: Profil aus der Bibliothek (Vorschläge, Suche, GDTF-Datei) oder Kanäle von Hand. „Probieren“ zeigt es sofort an den Lampen.
 function rolesSheet(t, onDone) {
-  const n = Math.min(t.footprint || 1, 64), ch = new Array(n).fill(""), P = { color: null };
-  Object.entries(t.roles || {}).forEach(([r, l]) => l.forEach((o) => { if (o >= 1 && o <= n && ROLES.some((x) => x[0] === r)) ch[o - 1] = r; }));
-  const target = t.rdm ? { uids: t.uids } : { ids: t.ids };
-  const probe = async (color) => { P.color = color; if (!color) return api("/api/simple/stop", {});
+  const n = Math.min(t.footprint || 1, 64), ch = new Array(n).fill("");
+  const S = { color: null, view: "main", sug: null, q: "", pick: null, hand: t.source === "hand" };
+  const fill = () => { ch.fill(""); Object.entries(t.roles || {}).forEach(([r, l]) => l.forEach((o) => { if (o >= 1 && o <= n && ROLES.some((x) => x[0] === r)) ch[o - 1] = r; })); };
+  fill();
+  const target = t.rdm ? { uids: t.uids } : { ids: t.ids }, body = () => $("#sheetBody");
+  const probe = async (color) => { S.color = color; if (!color) return api("/api/simple/stop", {});
     const r = await api("/api/simple/walk", { ...target, all_on: true, interval: 0, color, title: `Probe ${t.model}` });
-    if (r && r.ok === false) toast(r.error || "Probe geht nicht", true); else if (r && r.ident) toast("Noch kein Kanal für Licht festgelegt – deshalb Identify"); };
+    if (r && r.ok === false) toast(r.error || "Probe geht nicht", true); else if (r && r.ident) toast("Die App kennt noch keinen Kanal für Licht – deshalb Identify"); };
+  const reload = async () => { const r = await api("/api/simple/ch_types", {}), x = ((r && r.types) || []).find((y) => y.key === t.key); if (x) Object.assign(t, x, { profile: x.profile || null }); fill(); };
   const save = async () => { const roles = {}; ch.forEach((r, i) => { if (r) (roles[r] ||= []).push(i + 1); });
     const r = await api("/api/simple/roles", { key: t.key, roles }); if (r && r.ok === false) return toast(r.error || "Speichern ging nicht", true);
-    t.roles = r.roles; t.source = r.roles ? "hand" : "none"; if (P.color) probe(P.color); };
-  sheet(`<h2>Kanäle: ${esc(t.model)}</h2>
-    <p class="muted">${chLabel(t)} · ${t.count} ${t.count === 1 ? "Lampe" : "Lampen"}. Sag der App, welcher Kanal was macht – dann gehen Farbe, Pulsieren und Bewegung. Steht in der Anleitung der Lampe (DMX-Tabelle).</p>
-    ${t.source === "gdtf" || t.source === "lib" ? `<p class="muted small">Die App kennt diesen Typ schon (${CH_SRC[t.source]}). Nur festlegen, wenn dort etwas nicht stimmt.</p>` : ""}
-    <div class="label">Schnell</div><div class="rsets">${ROLE_SETS.filter(([, l]) => l.length <= n).map(([nm], i) => `<button class="chip" data-set="${i}">${nm}</button>`).join("")}</div>
-    <div class="card list rlist">${ch.map((r, i) => `<label class="srow rrow"><span class="slabel">Kanal ${i + 1}</span><select class="rsel" data-ch="${i}">${ROLES.map(([v, nm]) => `<option value="${v}" ${v === r ? "selected" : ""}>${nm}</option>`).join("")}</select></label>`).join("")}</div>
-    ${t.footprint > n ? `<p class="muted small">Gezeigt sind die ersten ${n} Kanäle.</p>` : ""}
-    <p class="muted small">„Immer voll“ für einen Kanal, der für Licht auf 255 stehen muss (z. B. Shutter). Strobe, Makros und Ähnliches bleiben auf „nichts“.</p>
-    <div class="label">Probieren ${t.rdm || t.ids.length ? "" : "(keine Lampe da)"}</div>
-    <div class="rprobe">${[["Weiß", "#ffffff"], ["Rot", "#ff0000"], ["Grün", "#00ff00"], ["Blau", "#0000ff"]].map(([nm, c]) => `<button class="btn" data-pc="${c}"><i style="background:${c}"></i>${nm}</button>`).join("")}<button class="btn" data-pc="">Aus</button></div>
-    <button class="big amber" id="rOk">Fertig</button>
-    <button class="btn wide" id="rReset">Zurücksetzen – App soll es selbst herausfinden</button>`, (b) => {
+    await reload(); S.hand = t.source === "hand"; const now = $("#rNow"); if (now) now.innerHTML = chSrcText(t); if (S.color) probe(S.color); };
+  const suggest = async () => { const r = await api("/api/simple/type_suggest", { key: t.key, q: S.q }); S.sug = (r && r.results) || []; S.libCount = r && r.stats ? r.stats.count : null; if (S.view === "main") paint(); };
+  const assign = async (id, mode) => { const r = await api("/api/simple/type_profile", { key: t.key, profile: id, mode });
+    if (r && r.ok === false) return toast(r.error || "Zuordnen ging nicht", true);
+    await reload(); S.view = "main"; S.hand = false; vib("ok"); toast(id ? "Profil zugeordnet" : "Zuordnung entfernt"); paint(); if (S.color) probe(S.color); };
+  const fits = (p) => p.modes.filter((m) => m.fp === t.footprint);
+  function paint() {
+    const b = body(); if (!b) return; const y = $("#sheetIn").scrollTop;
+    if (S.view === "modes") { const p = S.pick, ms = [...p.modes].sort((x, z) => +(z.fp === t.footprint) - +(x.fp === t.footprint) || x.fp - z.fp);
+      b.innerHTML = `<h2>Welcher Modus?</h2><p class="muted">${esc(p.manufacturer)} ${esc(p.model)} · ${p.source === "GDTF" ? "GDTF" : "Bibliothek (OFL)"}. Deine Lampe steht auf <b>${t.footprint} Kanälen</b>${t.mode ? ` (${esc(t.mode)})` : ""}.</p>
+        ${fits(p).length ? "" : `<p class="muted small">Kein Modus mit ${t.footprint} Kanälen in diesem Profil – dann passt es wahrscheinlich nicht zu dieser Lampe oder Firmware.</p>`}
+        <div class="card list">${ms.map((m, i) => `<button class="srowbtn mrow" data-m="${i}"><span class="slabel grow">${esc(m.name)}</span><span class="sval">${m.fp} Kanäle${m.fp === t.footprint ? ` <span class="tag ok">passt</span>` : ""}</span></button>`).join("")}</div>
+        <button class="btn wide" id="rBack">Zurück</button>`;
+      $$("[data-m]", b).forEach((x) => (x.onclick = () => assign(p.id, ms[+x.dataset.m].name)));
+      $("#rBack", b).onclick = () => { S.view = "main"; paint(); };
+      $("#sheetIn").scrollTop = 0; return; }
+    const sug = S.sug;
+    b.innerHTML = `<h2>Kanäle: ${esc(t.model)}</h2>
+      <p class="muted">${chLabel(t)} · ${t.count} ${t.count === 1 ? "Lampe" : "Lampen"}. Die App muss wissen, welcher Kanal was macht – dann gehen Farbe, Pulsieren und Bewegung.</p>
+      <div class="card list"><div class="srow"><span class="slabel">Jetzt</span><span class="sval left" id="rNow">${chSrcText(t)}</span></div></div>
+      <div class="label">Aus der Bibliothek</div>
+      <div class="rsearch"><input class="text" id="rQ" value="${esc(S.q)}" placeholder="Hersteller oder Modell" autocapitalize="off" enterkeyhint="search"><button class="btn" id="rFind">Suchen</button></div>
+      ${sug == null ? `<p class="muted small">Suche …</p>` : sug.length ? `<div class="card list">${sug.map((p, i) => `<button class="srowbtn mrow" data-sg="${i}"><span class="slabel grow">${esc(p.manufacturer)} ${esc(p.model)}<small>${p.source === "GDTF" ? "GDTF" : "OFL"} · ${fits(p).length ? `passt: ${esc(fits(p)[0].name)}` : `kein Modus mit ${t.footprint} Kanälen`}</small></span>${ICON.next}</button>`).join("")}</div>`
+        : `<p class="muted small">${S.q ? "Nichts gefunden." : "Kein passender Vorschlag."} In der App stecken ${S.libCount || "einige hundert"} Profile (Open Fixture Library und GDTF aus deinen MVR-Dateien).</p>`}
+      <button class="btn wide" id="rGdtf">GDTF-Datei laden …</button><input type="file" id="rFile" accept=".gdtf,application/zip,application/octet-stream" class="hidden">
+      <p class="muted small">GDTF-Dateien der Hersteller gibt es kostenlos bei gdtf-share.com (Konto nötig): dort die Lampe suchen, herunterladen und hier laden.</p>
+      ${t.source === "prof" ? `<button class="btn wide" id="rUn">Zuordnung „${esc(t.profile.name)}“ entfernen</button>` : ""}
+      <div class="label">Oder von Hand</div>
+      ${S.hand || !["prof", "gdtf", "lib"].includes(t.source) ? `<div class="rsets">${ROLE_SETS.filter(([, l]) => l.length <= n).map(([nm], i) => `<button class="chip" data-set="${i}">${nm}</button>`).join("")}</div>
+      <div class="card list rlist">${ch.map((r, i) => `<label class="srow rrow"><span class="slabel">Kanal ${i + 1}</span><select class="rsel" data-ch="${i}">${ROLES.map(([v, nm]) => `<option value="${v}" ${v === r ? "selected" : ""}>${nm}</option>`).join("")}</select></label>`).join("")}</div>
+      ${t.footprint > n ? `<p class="muted small">Gezeigt sind die ersten ${n} Kanäle.</p>` : ""}
+      <p class="muted small">Steht in der DMX-Tabelle der Lampe. „Immer voll“ für einen Kanal, der für Licht auf 255 stehen muss (z. B. Shutter). Strobe und Makros bleiben auf „nichts“.</p>`
+        : `<button class="btn wide" id="rHand">Kanäle selbst festlegen (geht vor dem Profil)</button>`}
+      <div class="label">Probieren</div>
+      <div class="rprobe">${[["Weiß", "#ffffff"], ["Rot", "#ff0000"], ["Grün", "#00ff00"], ["Blau", "#0000ff"]].map(([nm, c]) => `<button class="btn ${S.color === c ? "on" : ""}" data-pc="${c}"><i style="background:${c}"></i>${nm}</button>`).join("")}<button class="btn" data-pc="">Aus</button></div>
+      <button class="big amber" id="rOk">Fertig</button>
+      <button class="btn wide" id="rReset">Zurücksetzen – App soll es selbst herausfinden</button>`;
     const sync = () => $$("[data-ch]", b).forEach((x) => (x.value = ch[+x.dataset.ch]));
     $$("[data-ch]", b).forEach((x) => (x.onchange = () => { ch[+x.dataset.ch] = x.value; save(); }));
     $$("[data-set]", b).forEach((x) => (x.onclick = () => { const l = ROLE_SETS.filter(([, q]) => q.length <= n)[+x.dataset.set][1]; ch.fill(""); l.forEach((r, i) => (ch[i] = r)); sync(); vib("tick"); save(); }));
     $$("[data-pc]", b).forEach((x) => (x.onclick = () => { $$("[data-pc]", b).forEach((q) => q.classList.toggle("on", q === x && !!x.dataset.pc)); probe(x.dataset.pc || null); }));
+    $$("[data-sg]", b).forEach((x) => (x.onclick = () => { const p = sug[+x.dataset.sg], f = fits(p); if (f.length === 1) return assign(p.id, f[0].name); S.pick = p; S.view = "modes"; paint(); }));
+    const find = () => { S.q = $("#rQ", b).value.trim(); S.sug = null; paint(); suggest(); };
+    $("#rFind", b).onclick = find; $("#rQ", b).onkeydown = (e) => { if (e.key === "Enter") find(); };
+    $("#rGdtf", b).onclick = () => $("#rFile", b).click();
+    $("#rFile", b).onchange = async (e) => { const file = e.target.files[0]; if (!file) return; toast("GDTF wird gelesen …");
+      const r = await api("/api/profiles/upload", { name: file.name, data: b64u8(new Uint8Array(await file.arrayBuffer())) });
+      if (!r || r.ok === false) { vib("err"); return toast((r && r.error) || "Datei nicht lesbar", true); }
+      const pr = r.profile, f = pr.modes.filter((m) => m.fp === t.footprint); if (f.length === 1) return assign(pr.id, f[0].name); S.pick = pr; S.view = "modes"; paint(); };
+    const un = $("#rUn", b); if (un) un.onclick = () => assign(null);
+    const hd = $("#rHand", b); if (hd) hd.onclick = () => { S.hand = true; paint(); };
     $("#rOk", b).onclick = closeSheet;
-    $("#rReset", b).onclick = async () => { ch.fill(""); sync(); await save(); toast("Zurückgesetzt"); };
-  }, () => { if (P.color) api("/api/simple/stop", {}); if (onDone) onDone(); });
+    $("#rReset", b).onclick = async () => { await api("/api/simple/type_profile", { key: t.key, profile: null }); ch.fill(""); await save(); S.hand = false; toast("Zurückgesetzt"); paint(); };
+    $("#sheetIn").scrollTop = y;
+  }
+  sheet("", null, () => { if (S.color) api("/api/simple/stop", {}); if (onDone) onDone(); });
+  paint(); suggest();
 }
 async function openRoles(key, onDone) {
   const r = await api("/api/simple/ch_types", {}), t = ((r && r.types) || []).find((x) => x.key === key);

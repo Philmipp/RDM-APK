@@ -1095,7 +1095,7 @@ const lightKnown = (f) => !!(f.fixed || f.all || f.user || Object.keys(f.preset 
 // Pan/Tilt-Kanäle einer Lampe: aus dem Profil (GDTF/Bibliothek mit Fein-Kanal, also 16 Bit; aus RDM gelernt 8 Bit) oder aus den RDM-Slots der Lampe. null = kann sich nicht bewegen.
 function ptChans(f) {
   const src = f.id != null && !f.user ? PROG.get(f.id) : null;
-  if (src) { const [p, m] = PROG.resolve(src);
+  if ((f.prof && !f.user) || src) { const [p, m] = f.prof && !f.user ? f.prof : PROG.resolve(src);
     if (p && m) { const g = [...groups(m).values()], pick = (a) => g.filter((ch) => ch[0][1].a === a), pan = pick("pan"), tilt = pick("tilt"); return pan.length || tilt.length ? { pan, tilt } : null; } }
   const s = f.slots || {}, mk = (n) => (s[n] || []).map((o) => [[+o, { caps: [] }]]);
   return (s.pan || []).length || (s.tilt || []).length ? { pan: mk("pan"), tilt: mk("tilt") } : null;
@@ -1635,6 +1635,36 @@ function userRoles(f) {
   for (const k of keys) if (USLOTS[k] && Object.keys(USLOTS[k]).length) return USLOTS[k];
   return null;
 }
+// ---- Profil aus der Bibliothek für einen Lampentyp (eingebaute Bibliothek, GDTF aus einem MVR oder geladene GDTF-Datei).
+// Wie die Kanäle von Hand: gilt für alle Pläne, Schlüssel wie oben. Von Hand festgelegte Kanäle gehen vor.
+const UPROF = STORE.get("user_profiles") || {};
+function typeKeys(f) {
+  const d = liveDev(f.uid) || (f.id != null ? devForFixture(f) : null), pf = f.id != null ? PROG.get(f.id) : null;
+  return [d && devKey(d), pf && planKey(pf), d ? planKey({ model: d.model, footprint: d.info.footprint }) : planKey(f)].filter(Boolean);
+}
+function userProfile(f) {
+  for (const k of typeKeys(f)) { const u = UPROF[k], p = u && LIB.profiles[u.profile]; if (p) { const m = getMode(p, u.mode); if (m) return [p, m]; } }
+  return null;
+}
+const profFixed = ([p, m], color, lvl) => render(p, m, { intensity: lvl / 255, color: "#" + color.map((x) => x.toString(16).padStart(2, "0")).join(""), shutter: "open" });
+function setTypeProfile(b) {
+  const key = String(b.key || ""); if (!key) return [400, { ok: false, error: "Typ fehlt" }];
+  if (!b.profile) delete UPROF[key];
+  else { const p = LIB.profiles[b.profile]; if (!p) return [404, { ok: false, error: "Profil unbekannt" }]; const m = getMode(p, b.mode); if (!m) return [400, { ok: false, error: "Modus unbekannt" }];
+    UPROF[key] = { profile: p.id, mode: m.name }; delete USLOTS[key]; STORE.set("user_slots", USLOTS); }
+  STORE.set("user_profiles", UPROF); PROG.cache.clear(); return { ok: true };
+}
+// Vorschläge aus der Bibliothek für einen Typ – nach Namen (und RDM-Kennung), oder freie Suche
+async function typeSuggest(b) {
+  const t = (await chTypes()).find((x) => x.key === b.key); if (!t) return [404, { ok: false, error: "Typ unbekannt" }];
+  const d = t.rdm ? st.devices[t.uids[0]] : null, slim = (p) => ({ id: p.id, source: p.source, manufacturer: p.manufacturer, model: p.model, modes: p.modes.map((m) => ({ name: m.name, fp: m.fp })) });
+  let list;
+  if ((b.q || "").trim()) list = libSearch(b.q).slice(0, 12).map((e) => slim(LIB.profiles[e.id]));
+  else { list = libSuggest(t.model, d ? d.manufacturer || "" : "", d ? parseInt(d.uid.slice(0, 4), 16) : null, d ? d.info.model_id : null, t.footprint, t.mode).filter((x) => x.score >= 45).map((x) => slim(LIB.profiles[x.id])); }
+  // was einen Modus mit genau so vielen Kanälen hat, steht oben
+  list.sort((a, x) => +x.modes.some((m) => m.fp === t.footprint) - +a.modes.some((m) => m.fp === t.footprint));
+  return { ok: true, footprint: t.footprint, results: list.slice(0, 8), stats: libStats() };
+}
 // Lampentypen mit dem, was die App über ihre Kanäle weiß: von Hand, aus GDTF/Bibliothek, per RDM gelernt oder gar nicht
 async function chTypes() {
   const out = {}, add = (key, o) => (out[key] ||= { key, ...o, count: 0, uids: [], ids: [] });
@@ -1643,7 +1673,9 @@ async function chTypes() {
   for (const t of Object.values(out)) {
     const pf = t.ids.length ? PROG.get(t.ids[0]) : null, [pr] = pf ? PROG.resolve(pf) : [null];
     let roles = null, source = "none";
+    const up = UPROF[t.key] && LIB.profiles[UPROF[t.key].profile] ? UPROF[t.key] : null;
     if (USLOTS[t.key] && Object.keys(USLOTS[t.key]).length) { roles = USLOTS[t.key]; source = "hand"; }
+    else if (up) { const p = LIB.profiles[up.profile]; source = "prof"; t.profile = { id: p.id, name: `${p.manufacturer} ${p.model}`.trim(), mode: up.mode, source: p.source }; }
     else if (pr && pr.source !== "RDM") source = pr.source === "GDTF" ? "gdtf" : "lib";
     else { const s = t.rdm ? await slotsForDev(st.devices[t.uids[0]]) : pf ? pf.slots || st.patch.model_slots[`${pf.model}|${pf.mode || ""}`] : null;
       if (s && lightKnown({ slots: s })) { roles = s; source = "rdm"; } else if (!t.rdm && t.footprint <= 4) source = "simple"; }
@@ -1730,6 +1762,7 @@ async function simpleResetType(b) {
 function colorOf(b) { const c = String(b.color || "#ffffff").replace("#", ""); return [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) || 0); }
 async function prepare(list, color, lvl) {
   for (const f of list) {
+    if (f.prof && !f.user) { f.fixed = profFixed(f.prof, color, lvl); continue; }
     if (f.id == null || f.user) continue;
     const src = PROG.get(f.id), fixed = src ? PROG.fixed(src, color, lvl) : null;
     if (fixed) { f.fixed = fixed; continue; }
@@ -1773,7 +1806,8 @@ async function simpleWalk(b) {
   // Wie kommt Licht? Bekannte Lampen über DMX. Sind die Kanäle unbekannt (kein Profil, keine brauchbaren RDM-Slots), wäre nur Kanal 1 an –
   // bei den meisten LED-Lampen bleibt das dunkel. Dann: mit RDM über Identify, ohne RDM bis 10 Kanäle alle Kanäle voll. via "identify" nimmt Identify für alle RDM-Lampen.
   // von Hand festgelegte Kanäle gehen vor allem anderen
-  if (b.source !== "block") list.forEach((f) => { const ur = userRoles(f); if (ur) { f.slots = ur; f.user = true; delete f.fixed; delete f.all; } });
+  if (b.source !== "block") list.forEach((f) => { const ur = userRoles(f); if (ur) { f.slots = ur; f.user = true; delete f.fixed; delete f.all; return; }
+    const up = userProfile(f); if (up) { f.prof = up; f.fixed = profFixed(up, color, lvl); delete f.all; } });      // danach: zugeordnetes Profil aus der Bibliothek
   const via = b.via === "identify" ? "identify" : "dmx", unknown = {};
   list.forEach((f) => {
     const d = f.uid && st.devices[f.uid] && !st.devices[f.uid].missing ? st.devices[f.uid] : f.id != null ? devForFixture(f) : null, known = lightKnown(f);
@@ -1912,6 +1946,8 @@ async function simpleAPI(a, b) {
   if (a === "walk") return simpleWalk(b);
   if (a === "ch_types") return { ok: true, types: await chTypes() };
   if (a === "roles") return setRoles(b);
+  if (a === "type_profile") return setTypeProfile(b);
+  if (a === "type_suggest") return typeSuggest(b);
   if (a === "step") {
     if (!(st.effect instanceof Walk)) return [400, { ok: false, error: "Kein Chaser aktiv" }];
     const w = st.effect; w.index = (w.index + (+b.delta || 1) + w.list.length) % w.list.length; w.last = (performance.now() - w.t0) / 1000;

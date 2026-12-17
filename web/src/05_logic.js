@@ -146,7 +146,7 @@ const lightKnown = (f) => !!(f.fixed || f.all || f.user || Object.keys(f.preset 
 // Pan/Tilt-Kanäle einer Lampe: aus dem Profil (GDTF/Bibliothek mit Fein-Kanal, also 16 Bit; aus RDM gelernt 8 Bit) oder aus den RDM-Slots der Lampe. null = kann sich nicht bewegen.
 function ptChans(f) {
   const src = f.id != null && !f.user ? PROG.get(f.id) : null;
-  if (src) { const [p, m] = PROG.resolve(src);
+  if ((f.prof && !f.user) || src) { const [p, m] = f.prof && !f.user ? f.prof : PROG.resolve(src);
     if (p && m) { const g = [...groups(m).values()], pick = (a) => g.filter((ch) => ch[0][1].a === a), pan = pick("pan"), tilt = pick("tilt"); return pan.length || tilt.length ? { pan, tilt } : null; } }
   const s = f.slots || {}, mk = (n) => (s[n] || []).map((o) => [[+o, { caps: [] }]]);
   return (s.pan || []).length || (s.tilt || []).length ? { pan: mk("pan"), tilt: mk("tilt") } : null;

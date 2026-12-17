@@ -391,3 +391,10 @@ pre.lic { white-space: pre-wrap; font-size: 12px; color: var(--soft); max-height
 .linkrow.chrow span:first-child { flex: 1; }
 .linkrow.chrow b { color: var(--text); }
 .linkrow.chrow.warn { box-shadow: inset 0 0 0 2px var(--amber); }
+.rsearch { display: flex; gap: 8px; margin-bottom: 8px; }
+.rsearch .text { flex: 1; margin: 0; min-width: 0; }
+.rsearch .btn { flex: none; padding: 0 16px; }
+.mrow { width: 100%; min-height: 58px; display: flex; align-items: center; gap: 10px; text-align: left; padding: 6px 4px; }
+.mrow .slabel.grow { flex: 1; color: var(--text); font-weight: 700; }
+.mrow small { display: block; font-weight: 600; color: var(--muted); font-size: 13px; margin-top: 2px; }
+#rGdtf, #rUn, #rHand, #rBack { margin: 8px 0; }
